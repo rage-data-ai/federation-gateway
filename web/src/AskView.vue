@@ -188,6 +188,24 @@ function onConversationDeleted(conversationId: string) {
                 >
                   {{ (run.outputs.answerability as Record<string, unknown>).suggestion }}
                 </p>
+                <p
+                  v-if="run.nodeId === 'ontology_align' && typeof run.outputs?.howConceptTables === 'string'"
+                  class="line"
+                >
+                  表映射来源：{{ run.outputs.howConceptTables }}
+                </p>
+                <ul
+                  v-if="run.nodeId === 'ontology_align' && Array.isArray(run.outputs?.conceptTableDerivation)"
+                  class="chips"
+                >
+                  <li
+                    v-for="(row, didx) in run.outputs.conceptTableDerivation as Array<Record<string, unknown>>"
+                    :key="String(row.concept || didx)"
+                  >
+                    {{ row.concept }} → <code>{{ row.table || '无映射' }}</code>
+                    <em>{{ row.lookup }}</em>
+                  </li>
+                </ul>
                 <details v-if="Object.keys(run.inputs || {}).length" open>
                   <summary>入参</summary>
                   <pre class="sql">{{ JSON.stringify(run.inputs, null, 2) }}</pre>
