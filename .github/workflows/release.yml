@@ -42,8 +42,8 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            target/federation-test-*.jar
+            target/federation-gateway-*.jar
             target/bom.json
-            !target/federation-test-*.jar.original
+            !target/federation-gateway-*.jar.original
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
