@@ -5,9 +5,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.cmcc.cmdevops.security.federation.ask.AnswerabilityChecker;
@@ -18,10 +20,8 @@ import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.MetadataReport
 import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.TableInfo;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
-import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptSummary;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
 import com.cmcc.cmdevops.security.federation.ask.SqlGuard;
-import com.cmcc.cmdevops.security.federation.ask.SqlScopeBuilder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskFeedbackStore;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
@@ -30,48 +30,33 @@ import com.cmcc.cmdevops.security.federation.ask.prompt.AskPromptService;
 import com.cmcc.cmdevops.security.federation.config.FederationProperties;
 import com.cmcc.cmdevops.security.federation.metadata.MetadataStore;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyQueryService;
-import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlTemplates;
 import com.cmcc.cmdevops.security.federation.security.GatewayUser;
 import com.cmcc.cmdevops.security.federation.service.QueryService;
 import tools.jackson.databind.ObjectMapper;
 
-import io.agentscope.core.ReActAgent;
-import io.agentscope.core.agent.RuntimeContext;
-import io.agentscope.core.message.Msg;
-import io.agentscope.core.tool.Toolkit;
-
 /**
- * 问数编排：以工作流 DAG 入参/出参表达每一步（含中间工具节点）。
+ * 问数编排：DAG 节点只保留入参 / 出参 / outcome；具体处理全部是显式工具步骤。
  *
  * <pre>
- * knowledge
- *   → ontology_align（概念对齐）
- *   → tbox_sparql（邻域 SPARQL 工具）
- *   → sql_scope（SqlScopeBuilder：从 context 抽 tables）
- *   → metadata（核对采集元数据）
- *   → insight（AgentScope + run_readonly_sql）
+ * knowledge                tool=search_knowledge
+ *   → ontology_align       tool=align_business_context
+ *   → check_answerability  tool=check_answerability
+ *   → resolve_concept_tables tool=resolve_concept_tables   ← Concept.table 查找
+ *   → tbox_sparql          tool=query_class_neighborhood
+ *   → sql_scope            tool=build_sql_scope
+ *   → metadata             tool=verify_ask_metadata
+ *   → insight              tool=ask_insight (内部仅 run_readonly_sql)
  * </pre>
- *
- * 每步发 {@code node_start}/{@code node_finish}（含 inputs/outputs）供问数界面作证据。
  */
 @Service
 public class AskRuntime {
 
     private static final Logger log = LoggerFactory.getLogger(AskRuntime.class);
-
-    /** 知识短路默认阈值：偏保守，避免假阳性直接作答。 */
     private static final double DEFAULT_KNOWLEDGE_SHORT_CIRCUIT = 0.92;
 
-    private final OntologyTools ontologyTools;
-    private final OntologyEntityViews views;
-    private final OntologyQueryService ontologyQuery;
-    private final AgentScopeModelFactory models;
-    private final FederationProperties.Ask askConfig;
     private final AskAgentTools tools;
-    private final MetadataVerifier verifier;
+    private final AskInsightTool insightTool;
     private final AskFeedbackStore feedbackStore;
-    private final AskPromptService prompts;
-    private final AskKnowledgeService knowledge;
 
     public AskRuntime(
             OntologyTools ontologyTools,
@@ -85,37 +70,42 @@ public class AskRuntime {
             MetadataVerifier verifier,
             AskKnowledgeService knowledge,
             AskPromptService prompts) {
-        this.ontologyTools = ontologyTools;
-        this.ontologyQuery = ontologyQuery;
-        this.views = new OntologyEntityViews(ontologyQuery);
-        this.models = models;
-        this.askConfig = properties.getAsk();
-        this.feedbackStore = feedbackStore;
-        this.verifier = verifier;
-        this.knowledge = knowledge;
-        this.prompts = prompts;
-        this.tools = new AskAgentTools(
-                ontologyTools, views, ontologyQuery, queryService, mapper, metadataStore, knowledge, prompts);
+        this(ontologyTools, ontologyQuery, queryService, models, properties, mapper, feedbackStore,
+                metadataStore, verifier, knowledge, prompts, new AskInsightTool(models, prompts));
     }
 
-    /** 廉价可回答性预检（不调用 LLM、不执行 SQL）。 */
+    @Autowired
+    public AskRuntime(
+            OntologyTools ontologyTools,
+            OntologyQueryService ontologyQuery,
+            QueryService queryService,
+            AgentScopeModelFactory models,
+            FederationProperties properties,
+            ObjectMapper mapper,
+            AskFeedbackStore feedbackStore,
+            MetadataStore metadataStore,
+            MetadataVerifier verifier,
+            AskKnowledgeService knowledge,
+            AskPromptService prompts,
+            AskInsightTool insightTool) {
+        this.feedbackStore = feedbackStore;
+        this.insightTool = insightTool;
+        OntologyEntityViews views = new OntologyEntityViews(ontologyQuery);
+        this.tools = new AskAgentTools(
+                ontologyTools,
+                views,
+                ontologyQuery,
+                queryService,
+                mapper,
+                metadataStore,
+                verifier,
+                properties.getAsk().getMinConfidence(),
+                knowledge,
+                prompts);
+    }
+
     public AnswerabilityChecker.Answerability answerability(String question) {
-        BusinessContext context = ontologyTools.businessContext(question, Set.of());
-        AnswerabilityChecker.Answerability result =
-                AnswerabilityChecker.check(context, ontologyTools.listConcepts(), askConfig.getMinConfidence());
-        List<String> uncovered = AnswerabilityChecker.uncoveredPhrases(question, context);
-        if (!uncovered.isEmpty() && !result.answerable()) {
-            List<String> gaps = new ArrayList<>(result.gaps());
-            gaps.add("可能未覆盖：" + String.join("、", uncovered));
-            return new AnswerabilityChecker.Answerability(
-                    result.answerable(),
-                    result.coverage(),
-                    result.status(),
-                    result.matchedTerms(),
-                    gaps,
-                    result.suggestion());
-        }
-        return result;
+        return tools.executeAnswerability(question);
     }
 
     public void ask(AskRequest request, AskListener listener) {
@@ -137,548 +127,476 @@ public class AskRuntime {
         }
     }
 
+    /** 编排：只串联工具节点并按 outcome 路由。 */
     private void runAsk(String question, Set<String> selectedEntities, AskRunRecorder recorder) {
+        AskFlowNode.Execution flow = new AskFlowNode.Execution(Map.of(
+                "question", question,
+                "selectedEntities", List.copyOf(selectedEntities == null ? Set.of() : selectedEntities)));
         Map<String, Object> run = new LinkedHashMap<>();
         run.put("runId", recorder.id());
         run.put("conversationId", recorder.conversationId());
         run.put("orchestrator", "builtin_ask_dag");
         if (selectedEntities != null && !selectedEntities.isEmpty()) {
             run.put("selectedEntities", List.copyOf(selectedEntities));
-            run.put("resumeFrom", "ontology");
+            run.put("resumeFrom", "ontology_align");
         }
         recorder.emit("run", run);
 
-        // 人介入消歧后从本体继续，不再走知识短路（避免又绕回澄清）
-        if ((selectedEntities == null || selectedEntities.isEmpty())
-                && tryKnowledgeShortCircuit(question, recorder)) {
+        if ((selectedEntities == null || selectedEntities.isEmpty()) && runKnowledge(flow, recorder)) {
             return;
         }
-
-        BusinessContext context = runOntologyAlign(question, selectedEntities, recorder);
-        if (context == null) {
+        if (!runOntologyAlign(flow, recorder)) {
             return;
         }
-        tools.bind(recorder, context);
-
-        runTboxSparql(context, recorder);
-
-        SqlGuard.Scope scope = runSqlScope(context, recorder);
-        if (scope == null) {
+        if (!runCheckAnswerability(flow, recorder)) {
             return;
         }
-
-        MetadataReport report = runMetadata(context, scope, recorder);
-        if (report == null) {
+        if (!runResolveConceptTables(flow, recorder)) {
             return;
         }
-
-        runInsight(question, context, scope, report, recorder);
+        runTboxSparql(flow, recorder);
+        if (!runSqlScope(flow, recorder)) {
+            return;
+        }
+        if (!runMetadata(flow, recorder)) {
+            return;
+        }
+        runInsight(flow, recorder);
     }
 
-    /**
-     * DAG 节点 ontology_align：问题 → BusinessContext（命中/概念/可答性）。
-     *
-     * @return 可继续的上下文；澄清或失败时 null
-     */
-    private BusinessContext runOntologyAlign(
-            String question, Set<String> selectedEntities, AskRunRecorder recorder) {
-        long started = System.currentTimeMillis();
-        Set<String> selected = selectedEntities == null ? Set.of() : selectedEntities;
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("query", question);
-        if (!selected.isEmpty()) {
-            inputs.put("selectedEntities", List.copyOf(selected));
+    /** tool=search_knowledge */
+    private boolean runKnowledge(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("knowledge", "知识库：检索相似问答"));
+        AtomicReference<AskAgentTools.KnowledgeResult> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "knowledge",
+                "知识库",
+                "search_knowledge",
+                Map.of("query", "{{#sys.question#}}", "topK", AskKnowledgeService.DEFAULT_TOP_K),
+                inputs -> {
+                    AskAgentTools.KnowledgeResult result = tools.executeKnowledge(
+                            (String) inputs.get("query"),
+                            (Integer) inputs.get("topK"),
+                            DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
+                    ref.set(result);
+                    Map<String, Object> outputs = new LinkedHashMap<>();
+                    outputs.put("hitCount", result.hits().size());
+                    outputs.put("bestScore", result.bestScore());
+                    outputs.put("shortCircuit", "answered".equals(result.outcome()));
+                    outputs.put("hits", result.hits());
+                    if (result.knowledgeId() != null) {
+                        outputs.put("knowledgeId", result.knowledgeId());
+                    }
+                    if (result.answer() != null) {
+                        outputs.put("answer", result.answer());
+                    }
+                    return new AskFlowNode.Result(outputs, result.outcome(), null);
+                });
+        AskAgentTools.KnowledgeResult result = ref.get();
+        if (result != null && !result.hits().isEmpty()) {
+            recorder.emit("knowledge", Map.of("hits", result.hits(), "matches", result.hits()));
         }
-        nodeStart(recorder, "ontology_align", "本体对齐", "ontology", inputs);
-        recorder.emit(
-                "stage",
-                stage(
-                        "ontology_align",
-                        selected.isEmpty() ? "本体对齐：检索业务语义" : "本体对齐：按用户选择消歧后继续"));
+        if (!"answered".equals(node.outcome()) || result == null) {
+            return false;
+        }
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("text", result.answer());
+        answer.put("answer", result.answer());
+        answer.put("fromKnowledge", true);
+        answer.put("knowledgeId", result.knowledgeId());
+        if (result.sql() != null) {
+            answer.put("sql", result.sql());
+        }
+        recorder.emit("answer", answer);
+        return true;
+    }
 
-        BusinessContext context = ontologyTools.businessContext(question, selected);
+    /** tool=align_business_context — 只做对齐，不查表、不做可答性。 */
+    private boolean runOntologyAlign(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("ontology_align", "本体对齐：检索业务语义"));
+        AtomicReference<BusinessContext> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "ontology_align",
+                "本体对齐",
+                "align_business_context",
+                Map.of(
+                        "question", "{{#sys.question#}}",
+                        "selectedEntities", "{{#sys.selectedEntities#}}"),
+                inputs -> {
+                    @SuppressWarnings("unchecked")
+                    List<String> selected = (List<String>) inputs.get("selectedEntities");
+                    BusinessContext context = tools.executeAlignBusinessContext(
+                            (String) inputs.get("question"), selected);
+                    ref.set(context);
+                    tools.bind(recorder, context);
+                    Map<String, Object> outputs = new LinkedHashMap<>();
+                    outputs.put("context", context);
+                    outputs.put("status", context.status());
+                    outputs.put("confidence", context.confidence());
+                    outputs.put(
+                            "concepts",
+                            context.concepts().stream().map(ConceptView::name).toList());
+                    outputs.put(
+                            "seed",
+                            context.concepts().isEmpty() ? "" : context.concepts().get(0).name());
+                    outputs.put(
+                            "hits",
+                            context.matches().stream()
+                                    .map(hit -> Map.of(
+                                            "name", hit.name(),
+                                            "kind", hit.kind(),
+                                            "labelZh", hit.labelZh() == null ? "" : hit.labelZh(),
+                                            "matchedText", hit.matchedText() == null ? "" : hit.matchedText(),
+                                            "score", hit.score()))
+                                    .toList());
+                    String outcome = OntologyTools.STATUS_NO_MATCH.equals(context.status())
+                                    || OntologyTools.STATUS_AMBIGUOUS.equals(context.status())
+                                    || context.concepts().isEmpty()
+                            ? "clarify"
+                            : "continue";
+                    return new AskFlowNode.Result(outputs, outcome, null);
+                });
+        BusinessContext context = ref.get();
+        if (context != null) {
+            recorder.emit(
+                    "align",
+                    Map.of(
+                            "status", context.status(),
+                            "confidence", context.confidence(),
+                            "hits", context.matches()));
+            recorder.emit(
+                    "ontology",
+                    Map.of(
+                            "mode",
+                            "clarify".equals(node.outcome()) ? "clarify" : "deterministic",
+                            "context",
+                            context));
+        }
+        if ("clarify".equals(node.outcome())) {
+            emitOntologyClarify(recorder, context);
+            return false;
+        }
+        if ("error".equals(node.outcome()) || context == null) {
+            recorder.emit("error", Map.of("message", node.error() == null ? "本体对齐失败" : node.error()));
+            return false;
+        }
+        return true;
+    }
 
-        Map<String, Object> align = new LinkedHashMap<>();
-        align.put("status", context.status());
-        align.put("confidence", context.confidence());
-        align.put("hits", context.matches());
-        recorder.emit("align", align);
-
-        AnswerabilityChecker.Answerability answerability =
-                AnswerabilityChecker.check(context, ontologyTools.listConcepts(), askConfig.getMinConfidence());
-        recorder.emit("answerability", answerability);
-
-        if (!answerability.answerable() || OntologyTools.STATUS_NO_MATCH.equals(context.status())) {
-            String message = answerability.suggestion() == null || answerability.suggestion().isBlank()
-                    ? "未能对齐到本体概念，请换个说法或补充实体"
+    /** tool=check_answerability — 独立可答性工具。 */
+    private boolean runCheckAnswerability(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("check_answerability", "可答性检查"));
+        AtomicReference<AnswerabilityChecker.Answerability> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "check_answerability",
+                "可答性检查",
+                "check_answerability",
+                Map.of("context", "{{#ontology_align.context#}}"),
+                inputs -> {
+                    BusinessContext context = (BusinessContext) inputs.get("context");
+                    AnswerabilityChecker.Answerability answerability = tools.executeCheckAnswerability(context);
+                    ref.set(answerability);
+                    Map<String, Object> outputs = new LinkedHashMap<>();
+                    outputs.put("answerability", answerability);
+                    outputs.put("answerable", answerability.answerable());
+                    outputs.put("coverage", answerability.coverage());
+                    outputs.put("suggestion", answerability.suggestion());
+                    outputs.put("gaps", answerability.gaps());
+                    return new AskFlowNode.Result(
+                            outputs, answerability.answerable() ? "continue" : "clarify", null);
+                });
+        AnswerabilityChecker.Answerability answerability = ref.get();
+        if (answerability != null) {
+            recorder.emit("answerability", answerability);
+        }
+        if ("clarify".equals(node.outcome())) {
+            String message = answerability == null || answerability.suggestion() == null || answerability.suggestion().isBlank()
+                    ? "本体覆盖不足，请换个说法或补充实体"
                     : answerability.suggestion();
+            List<?> candidates = answerability == null || answerability.matchedTerms() == null
+                    ? List.of()
+                    : answerability.matchedTerms();
             recorder.emit(
                     "clarify",
                     Map.of(
                             "message",
                             message,
                             "candidates",
-                            answerability.matchedTerms() == null ? List.of() : answerability.matchedTerms(),
+                            candidates,
                             "gaps",
-                            answerability.gaps() == null ? List.of() : answerability.gaps()));
-            recorder.emit("ontology", Map.of("mode", "clarify", "context", context));
-            nodeFinish(
-                    recorder,
-                    "ontology_align",
-                    "本体对齐",
-                    "ontology",
-                    "clarify",
-                    started,
-                    inputs,
-                    ontologyAlignOutputs(context, answerability, "clarify"),
-                    null);
-            return null;
+                            answerability == null || answerability.gaps() == null
+                                    ? List.of()
+                                    : answerability.gaps()));
+            return false;
         }
-        if (OntologyTools.STATUS_AMBIGUOUS.equals(context.status())) {
+        return !"error".equals(node.outcome());
+    }
+
+    /**
+     * tool=resolve_concept_tables — 从对齐概念读本体预置 Concept.table。
+     * 这是用户看不到的“入参怎么变成 conceptTables”的显式步骤。
+     */
+    private boolean runResolveConceptTables(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("resolve_concept_tables", "解析概念物理表映射"));
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "resolve_concept_tables",
+                "概念表映射",
+                "resolve_concept_tables",
+                Map.of(
+                        "context", "{{#ontology_align.context#}}",
+                        "concepts", "{{#ontology_align.concepts#}}"),
+                inputs -> {
+                    BusinessContext context = (BusinessContext) inputs.get("context");
+                    Map<String, Object> resolved = tools.executeResolveConceptTables(context);
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> tables = (Map<String, Object>) resolved.get("conceptTables");
+                    boolean anyMapped = tables != null
+                            && tables.values().stream().anyMatch(v -> v != null && !String.valueOf(v).isBlank());
+                    return new AskFlowNode.Result(resolved, anyMapped ? "continue" : "clarify", null);
+                });
+        if ("clarify".equals(node.outcome())) {
+            @SuppressWarnings("unchecked")
+            List<String> concepts = (List<String>) flow.resolve("{{#ontology_align.concepts#}}");
             recorder.emit(
                     "clarify",
-                    Map.of("message", "问题命中多个本体概念，请明确指哪一个", "candidates", context.matches()));
-            recorder.emit("ontology", Map.of("mode", "clarify", "context", context));
-            nodeFinish(
-                    recorder,
-                    "ontology_align",
-                    "本体对齐",
-                    "ontology",
-                    "clarify",
-                    started,
-                    inputs,
-                    ontologyAlignOutputs(context, answerability, "clarify"),
-                    null);
-            return null;
+                    Map.of(
+                            "message",
+                            "命中概念没有表映射，无法执行 SQL。请先在本体中为相关类配置 catalog.schema.table。",
+                            "candidates",
+                            concepts == null ? List.of() : concepts));
+            return false;
         }
-        if (context.concepts().isEmpty()) {
-            String suggestion = answerability.suggestion() == null || answerability.suggestion().isBlank()
-                    ? "没有在本体中找到问题涉及的业务对象，你想分析的是哪一类？"
-                    : "本体覆盖不足：" + answerability.suggestion();
-            List<String> options = ontologyTools.listConcepts().stream()
-                    .map(ConceptSummary::labelZh)
-                    .limit(6)
-                    .toList();
-            recorder.emit("clarify", Map.of("message", suggestion, "candidates", options));
-            recorder.emit("ontology", Map.of("mode", "clarify", "context", context));
-            nodeFinish(
-                    recorder,
-                    "ontology_align",
-                    "本体对齐",
-                    "ontology",
-                    "clarify",
-                    started,
-                    inputs,
-                    ontologyAlignOutputs(context, answerability, "clarify"),
-                    null);
-            return null;
-        }
-
-        Map<String, Object> ontologyPayload = new LinkedHashMap<>();
-        ontologyPayload.put("mode", "deterministic");
-        ontologyPayload.put("context", context);
-        recorder.emit("ontology", ontologyPayload);
-        nodeFinish(
-                recorder,
-                "ontology_align",
-                "本体对齐",
-                "ontology",
-                "continue",
-                started,
-                inputs,
-                ontologyAlignOutputs(context, answerability, "continue"),
-                null);
-        return context;
+        return !"error".equals(node.outcome());
     }
 
-    /**
-     * DAG 工具节点 tbox_sparql：入参=种子概念，出参=SPARQL 语句与查询结果。
-     */
-    private void runTboxSparql(BusinessContext context, AskRunRecorder recorder) {
-        long started = System.currentTimeMillis();
-        List<String> seeds = context.concepts().stream().map(ConceptView::name).toList();
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("fromNode", "ontology_align");
-        inputs.put("concepts", seeds);
-        String seed = seeds.isEmpty() ? null : seeds.get(0);
-        inputs.put("seed", seed);
-        nodeStart(recorder, "tbox_sparql", "TBox邻域SPARQL", "tool", inputs);
-        recorder.emit("stage", stage("tbox_sparql", "工具：执行类邻域 SPARQL"));
+    /** tool=query_class_neighborhood */
+    private void runTboxSparql(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("tbox_sparql", "TBox 邻域 SPARQL"));
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "tbox_sparql",
+                "TBox邻域SPARQL",
+                "query_class_neighborhood",
+                Map.of(
+                        "className", "{{#ontology_align.seed#}}",
+                        "concepts", "{{#ontology_align.concepts#}}"),
+                inputs -> {
+                    String seed = (String) inputs.get("className");
+                    try {
+                        if (seed == null || seed.isBlank()) {
+                            return new AskFlowNode.Result(
+                                    Map.of("rowCount", 0, "rows", List.of(), "tool", "query_class_neighborhood"),
+                                    "continue",
+                                    null);
+                        }
+                        Map<String, Object> result = tools.executeClassNeighborhood(seed);
+                        List<?> rows = (List<?>) result.get("rows");
+                        Map<String, Object> outputs = new LinkedHashMap<>(result);
+                        outputs.put("rows", rows == null ? List.of() : rows.stream().limit(30).toList());
+                        outputs.put("rowCount", rows == null ? 0 : rows.size());
+                        outputs.put("tool", "query_class_neighborhood");
+                        return new AskFlowNode.Result(outputs, "continue", null);
+                    } catch (Exception e) {
+                        throw new IllegalStateException("本体邻域工具执行失败", e);
+                    }
+                });
+        recorder.emit("tbox", node.outputs());
+    }
 
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        outputs.put("tool", "OntologySparqlTemplates.classNeighborhood + ontologyQuery.select");
-        if (seed == null) {
-            outputs.put("rowCount", 0);
-            outputs.put("rows", List.of());
-            recorder.emit("tbox", outputs);
-            nodeFinish(recorder, "tbox_sparql", "TBox邻域SPARQL", "tool", "continue", started, inputs, outputs, null);
+    /** tool=build_sql_scope — 入参来自 resolve_concept_tables + ontology_align。 */
+    private boolean runSqlScope(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("sql_scope", "抽取 SQL 表白名单"));
+        AtomicReference<SqlGuard.Scope> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "sql_scope",
+                "映射表抽取",
+                "build_sql_scope",
+                Map.of(
+                        "context", "{{#ontology_align.context#}}",
+                        "conceptTables", "{{#resolve_concept_tables.conceptTables#}}"),
+                inputs -> {
+                    BusinessContext context = (BusinessContext) inputs.get("context");
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> conceptTables = (Map<String, String>) inputs.get("conceptTables");
+                    SqlGuard.Scope scope = tools.executeBuildSqlScope(context, conceptTables);
+                    ref.set(scope);
+                    Map<String, Object> outputs = new LinkedHashMap<>();
+                    outputs.put("scope", scope);
+                    outputs.put("tables", List.copyOf(scope.tables()));
+                    outputs.put("largeTables", scope.largeTables());
+                    outputs.put("tableCount", scope.tables().size());
+                    outputs.put("conceptTables", conceptTables == null ? Map.of() : conceptTables);
+                    return new AskFlowNode.Result(
+                            outputs, scope.tables().isEmpty() ? "clarify" : "continue", null);
+                });
+        if ("clarify".equals(node.outcome())) {
+            @SuppressWarnings("unchecked")
+            List<String> concepts = (List<String>) flow.resolve("{{#ontology_align.concepts#}}");
+            recorder.emit(
+                    "clarify",
+                    Map.of(
+                            "message",
+                            "命中概念没有表映射，无法执行 SQL。请先在本体中为相关类配置 catalog.schema.table。",
+                            "candidates",
+                            concepts == null ? List.of() : concepts));
+            return false;
+        }
+        return ref.get() != null && !"error".equals(node.outcome());
+    }
+
+    /** tool=verify_ask_metadata */
+    private boolean runMetadata(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("metadata", "元数据核对"));
+        AtomicReference<MetadataReport> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "metadata",
+                "元数据核对",
+                "verify_ask_metadata",
+                Map.of(
+                        "context", "{{#ontology_align.context#}}",
+                        "tables", "{{#sql_scope.tables#}}"),
+                inputs -> {
+                    MetadataReport report = tools.executeVerifyAskMetadata((BusinessContext) inputs.get("context"));
+                    ref.set(report);
+                    boolean recovered = !report.recovered().isEmpty();
+                    Map<String, Object> outputs = metadataOutputs(report, recovered);
+                    outputs.put("report", report);
+                    return new AskFlowNode.Result(
+                            outputs, report.tables().isEmpty() ? "error" : "continue", null);
+                });
+        MetadataReport report = ref.get();
+        if (report != null) {
+            recorder.emit(
+                    "metadata",
+                    Map.of("recovery", !report.recovered().isEmpty(), "report", report));
+        }
+        if ("error".equals(node.outcome()) || report == null || report.tables().isEmpty()) {
+            String message = report == null
+                    ? (node.error() == null ? "元数据工具失败" : node.error())
+                    : "本体映射的表在元数据中都不存在：" + String.join("；", report.issues());
+            recorder.emit("error", Map.of("message", message));
+            return false;
+        }
+        return true;
+    }
+
+    /** tool=ask_insight */
+    private void runInsight(AskFlowNode.Execution flow, AskRunRecorder recorder) {
+        recorder.emit("stage", stage("insight", "DataInsight"));
+        AtomicReference<AskInsightTool.Result> ref = new AtomicReference<>();
+        AskFlowNode.Result node = AskFlowNode.invoke(
+                flow,
+                recorder,
+                "insight",
+                "DataInsight",
+                "ask_insight",
+                Map.of(
+                        "query", "{{#sys.question#}}",
+                        "context", "{{#ontology_align.context#}}",
+                        "scope", "{{#sql_scope.scope#}}",
+                        "metadata", "{{#metadata.report#}}",
+                        "conceptTables", "{{#resolve_concept_tables.conceptTables#}}"),
+                inputs -> {
+                    String question = (String) inputs.get("query");
+                    BusinessContext context = (BusinessContext) inputs.get("context");
+                    SqlGuard.Scope scope = (SqlGuard.Scope) inputs.get("scope");
+                    MetadataReport report = (MetadataReport) inputs.get("metadata");
+                    List<String> concepts = context.concepts().stream().map(ConceptView::name).toList();
+                    if (!insightTool.configured()) {
+                        String answer = "对齐状态=" + context.status() + "，种子类=" + concepts
+                                + "，映射表=" + report.tables().size() + "。未配置大模型，已跳过 SQL。";
+                        return new AskFlowNode.Result(
+                                Map.of("partial", true, "answer", answer, "concepts", concepts),
+                                "answered",
+                                null);
+                    }
+                    AskInsightTool.Result result =
+                            insightTool.execute(question, context, scope, report, recorder.id(), tools);
+                    ref.set(result);
+                    String answer = result.answer() == null || result.answer().isBlank()
+                            ? "（模型未返回文本，请查看 sql/metadata 事件）"
+                            : result.answer();
+                    Map<String, Object> outputs = new LinkedHashMap<>();
+                    outputs.put("answer", answer);
+                    outputs.put("tool", "run_readonly_sql");
+                    if (result.query() != null) {
+                        outputs.put(
+                                "rowCount",
+                                result.query().rows() == null ? 0 : result.query().rows().size());
+                        outputs.put(
+                                "columns",
+                                result.query().columns() == null
+                                        ? List.of()
+                                        : result.query().columns().stream().map(c -> c.name()).toList());
+                    }
+                    return new AskFlowNode.Result(outputs, "answered", null);
+                });
+        if ("error".equals(node.outcome())) {
+            recorder.emit("error", Map.of("message", node.error() == null ? "分析工具失败" : node.error()));
             return;
         }
-        String sparql = OntologySparqlTemplates.classNeighborhood(seed);
-        var sparqlResult = ontologyQuery.select(sparql, true);
-        outputs.put("seed", seed);
-        outputs.put("sparql", sparql);
-        outputs.put("columns", sparqlResult.columns());
-        outputs.put("rows", previewRows(sparqlResult.rows(), 30));
-        outputs.put("rowCount", sparqlResult.rows() == null ? 0 : sparqlResult.rows().size());
-        outputs.put("relations", views.relatedViaSparql(seed));
-        outputs.put("attributes", views.attributesViaSparql(seed));
-        recorder.emit("tbox", outputs);
-        nodeFinish(recorder, "tbox_sparql", "TBox邻域SPARQL", "tool", "continue", started, inputs, outputs, null);
-    }
-
-    /**
-     * DAG 工具节点 sql_scope：入参=ontology_align 的 concepts，出参=tables（供 metadata）。
-     *
-     * @return scope；无表映射时 clarify 并返回 null
-     */
-    private SqlGuard.Scope runSqlScope(BusinessContext context, AskRunRecorder recorder) {
-        long started = System.currentTimeMillis();
-        List<String> concepts = context.concepts().stream().map(ConceptView::name).toList();
-        Map<String, Object> conceptTables = new LinkedHashMap<>();
-        for (ConceptView concept : context.concepts()) {
-            conceptTables.put(concept.name(), concept.table());
-        }
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("fromNode", "ontology_align");
-        inputs.put("tool", "SqlScopeBuilder.from(BusinessContext)");
-        inputs.put("concepts", concepts);
-        inputs.put("conceptTables", conceptTables);
-        nodeStart(recorder, "sql_scope", "映射表抽取", "tool", inputs);
-        recorder.emit("stage", stage("sql_scope", "工具：从本体 context 抽取 SQL 表白名单"));
-
-        SqlGuard.Scope scope = SqlScopeBuilder.from(context);
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        outputs.put("tables", List.copyOf(scope.tables()));
-        outputs.put("largeTables", scope.largeTables());
-        outputs.put("tableCount", scope.tables().size());
-
-        if (scope.tables().isEmpty()) {
-            String message = "命中概念没有表映射，无法执行 SQL。请先在本体中为相关类配置 catalog.schema.table。";
-            recorder.emit("clarify", Map.of("message", message, "candidates", concepts));
-            nodeFinish(recorder, "sql_scope", "映射表抽取", "tool", "clarify", started, inputs, outputs, message);
-            return null;
-        }
-        nodeFinish(recorder, "sql_scope", "映射表抽取", "tool", "continue", started, inputs, outputs, null);
-        return scope;
-    }
-
-    /**
-     * DAG 节点 metadata：入参=sql_scope 出参，核对映射表/列是否已采集。
-     */
-    private MetadataReport runMetadata(BusinessContext context, SqlGuard.Scope scope, AskRunRecorder recorder) {
-        long started = System.currentTimeMillis();
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("fromNode", "sql_scope");
-        inputs.put(
-                "concepts",
-                context.concepts().stream().map(ConceptView::name).toList());
-        inputs.put("tables", List.copyOf(scope.tables()));
-        inputs.put("largeTables", scope.largeTables());
-        nodeStart(recorder, "metadata", "元数据核对", "metadata", inputs);
-        recorder.emit("stage", stage("metadata", "元数据：核对映射表和列是否已采集"));
-
-        MetadataReport report = verifier.verify(context, false);
-        boolean recovered = false;
-        if (report.issues().stream().anyMatch(issue -> issue.startsWith("元数据中没有表"))) {
-            report = verifier.verify(context, true);
-            recovered = !report.recovered().isEmpty();
-        }
-        recorder.emit("metadata", Map.of("recovery", recovered, "report", report));
-
-        Map<String, Object> outputs = metadataOutputs(report, recovered);
-        if (report.tables().isEmpty()) {
-            String message = "本体映射的表在元数据中都不存在：" + String.join("；", report.issues());
-            recorder.emit("error", Map.of("message", message));
-            nodeFinish(recorder, "metadata", "元数据核对", "metadata", "error", started, inputs, outputs, message);
-            return null;
-        }
-        nodeFinish(recorder, "metadata", "元数据核对", "metadata", "continue", started, inputs, outputs, null);
-        return report;
-    }
-
-    /**
-     * DAG 节点 insight：入参=原问题 + sql_scope.tables + metadata 报告；工具=run_readonly_sql。
-     */
-    private void runInsight(
-            String question,
-            BusinessContext context,
-            SqlGuard.Scope scope,
-            MetadataReport report,
-            AskRunRecorder recorder) {
-        long started = System.currentTimeMillis();
-        List<String> seeds = context.concepts().stream().map(ConceptView::name).toList();
-        SqlGuard.Scope effective = scope;
-        if (effective.tables().isEmpty()) {
-            effective = report.scope();
-        }
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("fromNodes", List.of("sql_scope", "metadata"));
-        inputs.put("query", question);
-        inputs.put("concepts", seeds);
-        inputs.put("tables", List.copyOf(effective.tables()));
-        inputs.put("metadataTableCount", report.tables().size());
-        inputs.put("metadataIssueCount", report.issues().size());
-        inputs.put("tools", List.of("run_readonly_sql"));
-        nodeStart(recorder, "insight", "DataInsight", "insight", inputs);
-        recorder.emit("stage", stage("insight", "DataInsight：规划并执行 SQL（工具 run_readonly_sql）"));
-
-        if (!models.configured()) {
-            String text = "对齐状态=" + context.status() + "，种子类=" + seeds
-                    + "，映射表=" + report.tables().size() + "。未配置大模型，已跳过 SQL。";
+        Map<String, Object> outputs = node.outputs();
+        String answerText = String.valueOf(outputs.get("answer"));
+        if (Boolean.TRUE.equals(outputs.get("partial"))) {
+            @SuppressWarnings("unchecked")
+            List<String> concepts = (List<String>) outputs.getOrDefault("concepts", List.of());
             recorder.emit(
                     "clarify",
                     Map.of(
                             "message",
                             "已完成本体对齐与元数据核对；请在「模型」配置可用大模型以生成 SQL 并作答",
                             "candidates",
-                            seeds));
-            Map<String, Object> answer = new LinkedHashMap<>();
-            answer.put("text", text);
-            answer.put("answer", text);
+                            concepts));
+        }
+        AskInsightTool.Result insight = ref.get();
+        recorder.emit("agent", Map.of("thought", answerText));
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("text", answerText);
+        answer.put("answer", answerText);
+        if (Boolean.TRUE.equals(outputs.get("partial"))) {
             answer.put("partial", true);
-            recorder.emit("answer", answer);
-            Map<String, Object> outputs = new LinkedHashMap<>();
-            outputs.put("partial", true);
-            outputs.put("answer", text);
-            nodeFinish(recorder, "insight", "DataInsight", "insight", "answered", started, inputs, outputs, null);
+        }
+        if (insight != null && insight.query() != null) {
+            answer.put("rows", insight.query().rows());
+            answer.put("columns", insight.query().columns());
+            answer.put("rowCount", outputs.get("rowCount"));
+        }
+        recorder.emit("answer", answer);
+    }
+
+    private void emitOntologyClarify(AskRunRecorder recorder, BusinessContext context) {
+        if (context == null) {
+            recorder.emit("clarify", Map.of("message", "未能对齐到本体概念，请换个说法或补充实体", "candidates", List.of()));
             return;
         }
-
-        try {
-            Toolkit toolkit = new Toolkit();
-            toolkit.registerTool(tools.insightSqlTool());
-            String tables = String.join(", ", effective.tables());
-            String base =
-                    """
-                    你是联邦问数 DataInsight 环节。上游已完成：本体对齐 → TBox SPARQL → 映射表抽取 → 元数据核对。
-                    只允许调用 run_readonly_sql 执行 SELECT（表名必须 catalog.schema.table，且仅限：%s）。
-                    禁止编造未工具返回的数字；根据查询结果给出简明结论。
-                    种子类：%s
-                    元数据问题数：%d
-                    """
-                            .formatted(tables, String.join(", ", seeds), report.issues().size());
-            String system = prompts == null ? base : prompts.compose(base);
-            try (ReActAgent agent = ReActAgent.builder()
-                    .name("ask-insight")
-                    .sysPrompt(system)
-                    .model(models.create())
-                    .toolkit(toolkit)
-                    .maxIters(8)
-                    .build()) {
-                RuntimeContext ctx =
-                        RuntimeContext.builder().sessionId(recorder.id()).userId("ask").build();
-                Msg reply = agent.call(question, ctx).block();
-                String text = reply == null ? "" : reply.getTextContent();
-                recorder.emit("agent", Map.of("thought", text == null ? "" : text));
-                Map<String, Object> answer = new LinkedHashMap<>();
-                String body = text == null || text.isBlank() ? "（模型未返回文本，请查看 sql/metadata 事件）" : text;
-                answer.put("text", body);
-                answer.put("answer", body);
-                Map<String, Object> outputs = new LinkedHashMap<>();
-                outputs.put("answer", body);
-                outputs.put("tool", "run_readonly_sql");
-                if (tools.lastSqlResult() != null) {
-                    answer.put("rows", tools.lastSqlResult().rows());
-                    answer.put("columns", tools.lastSqlResult().columns());
-                    if (tools.lastSqlResult().rows() != null) {
-                        int rowCount = tools.lastSqlResult().rows().size();
-                        answer.put("rowCount", rowCount);
-                        outputs.put("rowCount", rowCount);
-                    }
-                    outputs.put(
-                            "columns",
-                            tools.lastSqlResult().columns() == null
-                                    ? List.of()
-                                    : tools.lastSqlResult().columns().stream().map(c -> c.name()).toList());
-                }
-                recorder.emit("answer", answer);
-                nodeFinish(recorder, "insight", "DataInsight", "insight", "answered", started, inputs, outputs, null);
-            }
-        } catch (RuntimeException e) {
-            log.warn("DataInsight AgentScope 失败: {}", e.toString());
-            String message = e.getMessage() == null ? e.toString() : e.getMessage();
-            recorder.emit("error", Map.of("message", message));
-            nodeFinish(
-                    recorder,
-                    "insight",
-                    "DataInsight",
-                    "insight",
-                    "error",
-                    started,
-                    inputs,
-                    Map.of("error", message),
-                    message);
+        if (OntologyTools.STATUS_AMBIGUOUS.equals(context.status())) {
+            recorder.emit(
+                    "clarify",
+                    Map.of("message", "问题命中多个本体概念，请明确指哪一个", "candidates", context.matches()));
+            return;
         }
-    }
-
-    /** @return true 表示已直接作答，跳过后续 DAG */
-    private boolean tryKnowledgeShortCircuit(String question, AskRunRecorder recorder) {
-        if (knowledge == null) {
-            return false;
+        if (context.concepts().isEmpty() || OntologyTools.STATUS_NO_MATCH.equals(context.status())) {
+            recorder.emit(
+                    "clarify",
+                    Map.of(
+                            "message",
+                            "没有在本体中找到问题涉及的业务对象，你想分析的是哪一类？",
+                            "candidates",
+                            tools.listConceptLabels(6)));
         }
-        long started = System.currentTimeMillis();
-        Map<String, Object> inputs = Map.of("query", question, "topK", AskKnowledgeService.DEFAULT_TOP_K);
-        try {
-            nodeStart(recorder, "knowledge", "知识库", "knowledge", inputs);
-            recorder.emit("stage", stage("knowledge", "知识库：检索相似问答"));
-            List<AskKnowledgeService.Match> matches =
-                    knowledge.search(question, AskKnowledgeService.DEFAULT_TOP_K);
-            List<Map<String, Object>> hits = new ArrayList<>();
-            for (AskKnowledgeService.Match match : matches) {
-                Map<String, Object> hit = new LinkedHashMap<>();
-                hit.put("id", match.knowledge().id());
-                hit.put("score", match.score());
-                hit.put("question", match.knowledge().question());
-                hit.put(
-                        "answer",
-                        match.knowledge().answerPair() == null
-                                ? null
-                                : match.knowledge().answerPair().answer());
-                hits.add(hit);
-            }
-            if (!hits.isEmpty()) {
-                recorder.emit("knowledge", Map.of("hits", hits, "matches", hits));
-            }
-            if (matches.isEmpty()) {
-                nodeFinish(
-                        recorder,
-                        "knowledge",
-                        "知识库",
-                        "knowledge",
-                        "continue",
-                        started,
-                        inputs,
-                        Map.of("hitCount", 0, "shortCircuit", false),
-                        null);
-                return false;
-            }
-            AskKnowledgeService.Match best = matches.get(0);
-            if (best.score() < DEFAULT_KNOWLEDGE_SHORT_CIRCUIT) {
-                nodeFinish(
-                        recorder,
-                        "knowledge",
-                        "知识库",
-                        "knowledge",
-                        "continue",
-                        started,
-                        inputs,
-                        Map.of(
-                                "hitCount",
-                                hits.size(),
-                                "bestScore",
-                                best.score(),
-                                "shortCircuit",
-                                false,
-                                "hits",
-                                hits),
-                        null);
-                return false;
-            }
-            String text = best.knowledge().answerPair() == null
-                    ? ""
-                    : best.knowledge().answerPair().answer();
-            if (text == null || text.isBlank()) {
-                nodeFinish(
-                        recorder,
-                        "knowledge",
-                        "知识库",
-                        "knowledge",
-                        "continue",
-                        started,
-                        inputs,
-                        Map.of("hitCount", hits.size(), "bestScore", best.score(), "shortCircuit", false, "hits", hits),
-                        null);
-                return false;
-            }
-            recorder.emit("stage", stage("knowledge", "知识库命中，短路作答"));
-            Map<String, Object> answer = new LinkedHashMap<>();
-            answer.put("text", text);
-            answer.put("answer", text);
-            answer.put("fromKnowledge", true);
-            answer.put("knowledgeId", best.knowledge().id());
-            if (best.knowledge().answerPair() != null && best.knowledge().answerPair().sql() != null) {
-                answer.put("sql", best.knowledge().answerPair().sql());
-            }
-            recorder.emit("answer", answer);
-            Map<String, Object> outputs = new LinkedHashMap<>();
-            outputs.put("hitCount", hits.size());
-            outputs.put("bestScore", best.score());
-            outputs.put("shortCircuit", true);
-            outputs.put("knowledgeId", best.knowledge().id());
-            outputs.put("answer", text);
-            outputs.put("hits", hits);
-            nodeFinish(recorder, "knowledge", "知识库", "knowledge", "answered", started, inputs, outputs, null);
-            return true;
-        } catch (RuntimeException e) {
-            log.debug("知识短路检索跳过: {}", e.toString());
-            nodeFinish(
-                    recorder,
-                    "knowledge",
-                    "知识库",
-                    "knowledge",
-                    "continue",
-                    started,
-                    inputs,
-                    Map.of("shortCircuit", false, "error", e.getMessage() == null ? e.toString() : e.getMessage()),
-                    null);
-            return false;
-        }
-    }
-
-    private static Map<String, Object> ontologyAlignOutputs(
-            BusinessContext context, AnswerabilityChecker.Answerability answerability, String outcome) {
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        outputs.put("outcome", outcome);
-        outputs.put("status", context.status());
-        outputs.put("confidence", context.confidence());
-        outputs.put(
-                "concepts",
-                context.concepts().stream().map(ConceptView::name).toList());
-        // conceptTables 不是从问题文本算出来的，而是：命中概念名 → 读本体库 Concept.table（事先配置的物理表映射）
-        Map<String, Object> conceptTables = new LinkedHashMap<>();
-        List<Map<String, Object>> conceptTableDerivation = new ArrayList<>();
-        for (ConceptView concept : context.concepts()) {
-            conceptTables.put(concept.name(), concept.table());
-            Map<String, Object> step = new LinkedHashMap<>();
-            step.put("concept", concept.name());
-            step.put("labelZh", concept.labelZh());
-            step.put("lookup", "OntologyRepository/Concept.table");
-            step.put("table", concept.table());
-            step.put(
-                    "note",
-                    concept.table() == null || concept.table().isBlank()
-                            ? "该类未配置物理表映射"
-                            : "沿用本体里已保存的映射，非本次 LLM/SPARQL 生成");
-            conceptTableDerivation.add(step);
-        }
-        outputs.put("conceptTables", conceptTables);
-        outputs.put("conceptTableDerivation", conceptTableDerivation);
-        outputs.put(
-                "howConceptTables",
-                "query 词面/向量命中 → seeds(concepts) → 对每个概念读取本体库预置的 Concept.table");
-        outputs.put(
-                "hits",
-                context.matches().stream()
-                        .map(hit -> {
-                            Map<String, Object> row = new LinkedHashMap<>();
-                            row.put("name", hit.name());
-                            row.put("kind", hit.kind());
-                            row.put("labelZh", hit.labelZh());
-                            row.put("matchedText", hit.matchedText());
-                            row.put("score", hit.score());
-                            return row;
-                        })
-                        .toList());
-        outputs.put("answerability", answerability);
-        return outputs;
-    }
-
-    private static List<? extends List<?>> previewRows(List<? extends List<?>> rows, int limit) {
-        if (rows == null || rows.isEmpty()) {
-            return List.of();
-        }
-        return rows.size() <= limit ? rows : rows.subList(0, limit);
     }
 
     private static Map<String, Object> metadataOutputs(MetadataReport report, boolean recovered) {
@@ -701,40 +619,6 @@ public class AskRuntime {
         }
         outputs.put("tables", tables);
         return outputs;
-    }
-
-    private static void nodeStart(
-            AskListener recorder, String nodeId, String title, String type, Map<String, Object> inputs) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("nodeId", nodeId);
-        payload.put("title", title);
-        payload.put("type", type);
-        payload.put("inputs", inputs == null ? Map.of() : inputs);
-        recorder.emit("node_start", payload);
-    }
-
-    private static void nodeFinish(
-            AskListener recorder,
-            String nodeId,
-            String title,
-            String type,
-            String outcome,
-            long startedAt,
-            Map<String, Object> inputs,
-            Map<String, Object> outputs,
-            String error) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("nodeId", nodeId);
-        payload.put("title", title);
-        payload.put("type", type);
-        payload.put("outcome", outcome == null ? "default" : outcome);
-        payload.put("durationMs", Math.max(0, System.currentTimeMillis() - startedAt));
-        payload.put("inputs", inputs == null ? Map.of() : inputs);
-        payload.put("outputs", outputs == null ? Map.of() : outputs);
-        if (error != null && !error.isBlank()) {
-            payload.put("error", error);
-        }
-        recorder.emit("node_finish", payload);
     }
 
     private static Map<String, Object> stage(String id, String message) {
