@@ -13,7 +13,7 @@ COPY pom.xml .
 COPY src ./src
 COPY --from=web /web/dist ./src/main/resources/static
 RUN mvn -B -DskipTests package \
-    && mv target/federation-test-*.jar /build/app.jar
+    && mv target/federation-gateway-*.jar /build/app.jar
 
 FROM eclipse-temurin:21-jre-jammy
 WORKDIR /app

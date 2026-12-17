@@ -12,7 +12,7 @@
     </parent>
 
     <groupId>com.cmcc.cmdevops.security</groupId>
-    <artifactId>federation-test</artifactId>
+    <artifactId>federation-gateway</artifactId>
     <version>1.0-SNAPSHOT</version>
     <name>federation-gateway</name>
     <description>跨源联邦查询自研网关（Trino 主引擎）</description>
