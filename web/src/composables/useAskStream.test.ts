@@ -156,7 +156,9 @@ describe('applyEvent', () => {
       ]
     })
     expect(turn.clarify?.entities).toEqual(['ParserRule', 'logTypeConf_regular'])
-    expect(turn.clarify?.options?.[0]).toContain('日志解析规则')
+    const options = turn.clarify?.options
+    expect(Array.isArray(options)).toBe(true)
+    expect((options as string[])[0]).toContain('日志解析规则')
   })
 })
 
