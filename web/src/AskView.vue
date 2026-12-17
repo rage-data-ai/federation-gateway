@@ -183,19 +183,19 @@ function onConversationDeleted(conversationId: string) {
                   </li>
                 </ul>
                 <p
-                  v-if="run.nodeId === 'ontology_align' && typeof (run.outputs?.answerability as Record<string, unknown> | undefined)?.suggestion === 'string'"
+                  v-if="run.nodeId === 'check_answerability' && typeof run.outputs?.suggestion === 'string'"
                   class="line"
                 >
-                  {{ (run.outputs.answerability as Record<string, unknown>).suggestion }}
+                  {{ run.outputs.suggestion }}
                 </p>
                 <p
-                  v-if="run.nodeId === 'ontology_align' && typeof run.outputs?.howConceptTables === 'string'"
+                  v-if="run.nodeId === 'resolve_concept_tables' && typeof run.outputs?.howConceptTables === 'string'"
                   class="line"
                 >
                   表映射来源：{{ run.outputs.howConceptTables }}
                 </p>
                 <ul
-                  v-if="run.nodeId === 'ontology_align' && Array.isArray(run.outputs?.conceptTableDerivation)"
+                  v-if="run.nodeId === 'resolve_concept_tables' && Array.isArray(run.outputs?.conceptTableDerivation)"
                   class="chips"
                 >
                   <li
