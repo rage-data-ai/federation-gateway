@@ -114,6 +114,8 @@ public final class AskRunRecorder implements AskListener {
                     run.put("durationMs", payload.get("durationMs"));
                     run.put("inputs", payload.get("inputs"));
                     run.put("outputs", payload.get("outputs"));
+                    run.put("inputParams", payload.get("inputParams"));
+                    run.put("outputParams", payload.get("outputParams"));
                     if (payload.get("error") != null) {
                         run.put("error", payload.get("error"));
                     }

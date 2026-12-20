@@ -28,6 +28,7 @@
         <trino.jdbc.version>476</trino.jdbc.version>
         <clickhouse.jdbc.version>0.8.2</clickhouse.jdbc.version>
         <agentscope.version>2.0.4</agentscope.version>
+        <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
 
     <dependencyManagement>
@@ -111,6 +112,12 @@
             <groupId>org.apache.jena</groupId>
             <artifactId>jena-tdb2</artifactId>
             <version>${jena.version}</version>
+        </dependency>
+        <!-- Spring AI Alibaba Graph：问数 DAG 编排（StateGraph） -->
+        <dependency>
+            <groupId>com.alibaba.cloud.ai</groupId>
+            <artifactId>spring-ai-alibaba-graph-core</artifactId>
+            <version>${spring-ai-alibaba.version}</version>
         </dependency>
         <!-- AgentScope：问数编排 + 控制台模型客户端（DashScope / OpenAI / Anthropic） -->
         <dependency>

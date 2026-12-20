@@ -16,6 +16,23 @@ import {
 import { useAskLlmStatus } from './composables/useAskLlmStatus'
 import type { AskRunView } from './types'
 
+function formatParam(value: unknown): string {
+  if (value === undefined) {
+    return '—'
+  }
+  if (value === null) {
+    return 'null'
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
 const { status, statusError, ready, needsKey, openLlmSettings } = useAskLlmStatus()
 const {
   turns,
@@ -111,7 +128,7 @@ function onConversationDeleted(conversationId: string) {
     >
       <div v-if="!turns.length" class="welcome">
         <h2>智能问数</h2>
-        <p class="hint">用业务语言提问：AgentScope 先对齐本体并扩 TBox 邻域，再生成只读 SQL 作答；口径缺失时会先澄清。</p>
+        <p class="hint">用业务语言提问：按 Dify 风格 DAG 逐步执行，每块都有输入/输出参数；口径缺失时会先澄清。</p>
         <p v-if="statusError" class="err" role="alert">{{ statusError }}</p>
         <p v-else-if="needsKey" class="err" role="status">
           已选择 {{ status?.model }}，还差 API Key。
@@ -157,7 +174,7 @@ function onConversationDeleted(conversationId: string) {
           <div v-if="turn.showTrace" :id="`ask-trace-${idx}`" class="trace">
             <!-- 过程只按 DAG 步骤展示；对齐/可答性等都是本体步骤出参，不再单独冒充一步 -->
             <section v-if="turn.nodeRuns?.length" class="step">
-              <h4><span class="tag">DAG</span>步骤证据（入参 / 出参）</h4>
+              <h4><span class="tag">DAG</span>步骤证据（输入参数 / 输出参数）</h4>
               <div
                 v-for="(run, nidx) in turn.nodeRuns"
                 :key="`${run.nodeId}-${nidx}`"
@@ -206,12 +223,26 @@ function onConversationDeleted(conversationId: string) {
                     <em>{{ row.lookup }}</em>
                   </li>
                 </ul>
-                <details v-if="Object.keys(run.inputs || {}).length" open>
-                  <summary>入参</summary>
+                <ul v-if="run.inputParams?.length" class="params">
+                  <li v-for="param in run.inputParams" :key="`in-${run.nodeId}-${param.name}`">
+                    <code>{{ param.name }}</code>
+                    <em v-if="param.selector?.length">← {{ param.selector.join('.') }}</em>
+                    <span>{{ formatParam(param.value) }}</span>
+                  </li>
+                </ul>
+                <ul v-if="run.outputParams?.length" class="params">
+                  <li v-for="param in run.outputParams" :key="`out-${run.nodeId}-${param.name}`">
+                    <code>{{ param.name }}</code>
+                    <em>{{ param.type || 'any' }}</em>
+                    <span>{{ formatParam(param.value) }}</span>
+                  </li>
+                </ul>
+                <details v-if="Object.keys(run.inputs || {}).length">
+                  <summary>入参 JSON</summary>
                   <pre class="sql">{{ JSON.stringify(run.inputs, null, 2) }}</pre>
                 </details>
-                <details v-if="Object.keys(run.outputs || {}).length" open>
-                  <summary>出参</summary>
+                <details v-if="Object.keys(run.outputs || {}).length">
+                  <summary>出参 JSON</summary>
                   <pre class="sql">{{ JSON.stringify(run.outputs, null, 2) }}</pre>
                 </details>
               </div>
@@ -532,6 +563,25 @@ function onConversationDeleted(conversationId: string) {
 
 .node-run.error strong {
   color: var(--err);
+}
+
+.node-run .params {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.node-run .params li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0;
+}
+
+.node-run .params span {
+  color: var(--muted);
+  word-break: break-all;
 }
 
 .node-run details {

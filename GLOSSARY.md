@@ -1,15 +1,19 @@
 # 联邦问数
 
-跨源联邦查询网关上的对话式问数（AgentScope 编排）。
+跨源联邦查询网关上的对话式问数（Spring AI Alibaba DAG 编排）。
 
 ## Language
 
 **AskRuntime（问数运行时）**:
-问数门面：概念对齐 → TBox 邻域 → AgentScope 工具循环 → 答案/澄清；对外 SSE 契约见 `docs/non-ontology-rebuild-plan.md`。
+问数门面：启动 Spring AI Alibaba `StateGraph`，按 Dify 风格块执行知识检索、本体对齐、TBox、元数据与 DataInsight；每块有输入/输出参数。
 _Avoid_: ChatFlow, AskService（已拆除）, pipeline
 
+**Ask DAG（问数图）**:
+固定工作流。块类型含 start / tool / if-else / llm / answer / clarify / fail；变量池用 selector（如 `sys.question`、`ontology_align.seed`）传递出参。
+_Avoid_: ChatFlow 画布, 自由拖拽 DAG
+
 **AgentScope**:
-阿里 AgentScope Java；本仓库用 `ReActAgent` + DashScope 模型与白名单工具做问数编排。
+阿里 AgentScope Java；DataInsight 块内用 `ReActAgent` 调用 `run_readonly_sql`。模型客户端仍走 AgentScope。
 _Avoid_: Tinyflow, LangChain4j（已移除，模型客户端一律 AgentScope）
 
 **Align（对齐）**:
