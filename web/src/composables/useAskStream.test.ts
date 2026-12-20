@@ -110,13 +110,15 @@ describe('applyEvent', () => {
       nodeId: 'ontology',
       title: '本体',
       type: 'ontology',
-      inputs: { query: '高危告警多少' }
+      inputs: { query: '高危告警多少' },
+      inputParams: [{ name: 'query', type: 'string', selector: ['sys', 'question'], value: '高危告警多少' }]
     })
     expect(turn.nodeRuns).toHaveLength(1)
     expect(turn.nodeRuns[0]).toMatchObject({
       nodeId: 'ontology',
       status: 'running',
-      inputs: { query: '高危告警多少' }
+      inputs: { query: '高危告警多少' },
+      inputParams: [{ name: 'query', selector: ['sys', 'question'], value: '高危告警多少' }]
     })
     applyEvent(turn, 'node_finish', {
       nodeId: 'ontology',
@@ -124,13 +126,15 @@ describe('applyEvent', () => {
       type: 'ontology',
       outcome: 'continue',
       durationMs: 12,
-      outputs: { concepts: ['Alert'], tables: ['ck81.pangu.alert'] }
+      outputs: { concepts: ['Alert'], tables: ['ck81.pangu.alert'] },
+      outputParams: [{ name: 'concepts', type: 'array', value: ['Alert'] }]
     })
     expect(turn.nodeRuns[0]).toMatchObject({
       status: 'ok',
       outcome: 'continue',
       durationMs: 12,
-      outputs: { concepts: ['Alert'], tables: ['ck81.pangu.alert'] }
+      outputs: { concepts: ['Alert'], tables: ['ck81.pangu.alert'] },
+      outputParams: [{ name: 'concepts', type: 'array', value: ['Alert'] }]
     })
   })
 

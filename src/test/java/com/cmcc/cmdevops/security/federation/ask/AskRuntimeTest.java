@@ -1,6 +1,7 @@
 package com.cmcc.cmdevops.security.federation.ask;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskFeedbackStore;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRun;
+import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledge;
 import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
 import com.cmcc.cmdevops.security.federation.ask.prompt.AskPromptService;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AgentScopeModelFactory;
@@ -41,6 +44,8 @@ class AskRuntimeTest {
     private OntologyStore store;
     private AskRuntime runtime;
     private AskFeedbackStore feedbackStore;
+    private AskKnowledgeService knowledge;
+    private MetadataStore metadataStore;
     private final List<String> events = new ArrayList<>();
     private final List<AskRun> saved = new ArrayList<>();
 
@@ -60,11 +65,11 @@ class AskRuntimeTest {
             saved.add(inv.getArgument(0));
             return null;
         }).when(feedbackStore).saveRun(any());
-        MetadataStore metadataStore = mock(MetadataStore.class);
+        metadataStore = mock(MetadataStore.class);
         when(metadataStore.find(any())).thenAnswer(inv -> Optional.of(snapshot(inv.getArgument(0))));
         MetadataVerifier verifier = new MetadataVerifier(metadataStore::find, table -> {
         });
-        AskKnowledgeService knowledge = mock(AskKnowledgeService.class);
+        knowledge = mock(AskKnowledgeService.class);
         when(knowledge.search(any(), anyInt())).thenReturn(List.of());
         AskPromptService prompts = mock(AskPromptService.class);
         when(prompts.compose(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -95,6 +100,7 @@ class AskRuntimeTest {
         assertTrue(events.contains("stage"));
         assertTrue(events.contains("node_start"));
         assertTrue(events.contains("node_finish"));
+        assertTrue(events.contains("align") || events.contains("clarify"));
         assertTrue(events.contains("align"));
         assertTrue(events.contains("ontology"));
         assertTrue(events.contains("tbox") || events.contains("clarify"));
@@ -103,6 +109,80 @@ class AskRuntimeTest {
         verify(feedbackStore).saveRun(any());
         assertEquals(1, saved.size());
         assertTrue(saved.get(0).conversationId() != null && !saved.get(0).conversationId().isBlank());
+    }
+
+    @Test
+    void unmatchedQuestionClarifies() {
+        AskListener listener = (event, data) -> events.add(event);
+        runtime.ask(new AskRequest("今天天气怎么样", List.of()), listener);
+        assertTrue(events.contains("clarify"));
+        assertTrue(saved.get(0).status() != null);
+    }
+
+    @Test
+    void selectedEntitiesResumeSkipsKnowledge() {
+        AskListener listener = (event, data) -> events.add(event);
+        runtime.ask(
+                new AskRequest(
+                        "最近一天每个资产名称下有多少条高危告警",
+                        List.of(),
+                        null,
+                        null,
+                        List.of("Alert")),
+                listener);
+        assertTrue(events.contains("align"));
+        assertTrue(events.contains("node_start"));
+        assertFalse(events.contains("knowledge"));
+    }
+
+    @Test
+    void knowledgeHitShortCircuitsAnswer() {
+        var knowledgeItem = new AskKnowledge(
+                7L,
+                "最近一天每个资产名称下有多少条高危告警",
+                new AskKnowledge.AnswerPair("共 3 条", "SELECT 1", List.of()),
+                Map.of(),
+                "run",
+                AskKnowledge.KIND_SMART_ASK,
+                AskKnowledge.APPROVED,
+                "demo",
+                "admin",
+                "",
+                "2026",
+                "1.0.0",
+                1L,
+                1L);
+        when(knowledge.search(any(), anyInt()))
+                .thenReturn(List.of(new AskKnowledgeService.Match(knowledgeItem, 0.99)));
+        AskListener listener = (event, data) -> events.add(event);
+        runtime.ask(new AskRequest("最近一天每个资产名称下有多少条高危告警", List.of()), listener);
+        assertTrue(events.contains("knowledge"));
+        assertTrue(events.contains("answer"));
+        assertEquals("answered", saved.get(0).status());
+    }
+
+    @Test
+    void missingMetadataFails() {
+        when(metadataStore.find(any())).thenReturn(Optional.empty());
+        AskListener listener = (event, data) -> events.add(event);
+        runtime.ask(new AskRequest("最近一天每个资产名称下有多少条高危告警", List.of()), listener);
+        assertTrue(events.contains("error"));
+        assertEquals("error", saved.get(0).status());
+    }
+
+    @Test
+    void dagNodeEventsCarryDeclaredParams() {
+        List<Object> starts = new ArrayList<>();
+        AskListener listener = (event, data) -> {
+            events.add(event);
+            if ("node_start".equals(event)) {
+                starts.add(data);
+            }
+        };
+        runtime.ask(new AskRequest("最近一天每个资产名称下有多少条高危告警", List.of()), listener);
+        assertTrue(starts.stream().anyMatch(item -> item instanceof java.util.Map<?, ?> map
+                && map.get("inputParams") instanceof List<?> params
+                && !params.isEmpty()));
     }
 
     @Test

@@ -42,6 +42,14 @@ export type AskStage = {
   [key: string]: unknown
 }
 
+/** Dify 风格的块参数：输入带 selector，输出带类型与本次取值。 */
+export type AskNodeParam = {
+  name: string
+  type?: string
+  selector?: string[]
+  value?: unknown
+}
+
 /** 单节点一次运行的详情（node_start / node_finish SSE）。 */
 export type AskNodeRun = {
   nodeId: string
@@ -53,6 +61,8 @@ export type AskNodeRun = {
   error?: string
   inputs: Record<string, unknown>
   outputs: Record<string, unknown>
+  inputParams?: AskNodeParam[]
+  outputParams?: AskNodeParam[]
 }
 
 export type AskTurn = {
@@ -201,7 +211,9 @@ export function turnFromRunView(view: AskRunView): AskTurn {
         durationMs: typeof row.durationMs === 'number' ? row.durationMs : undefined,
         error,
         inputs: asRecord(row.inputs),
-        outputs: asRecord(row.outputs)
+        outputs: asRecord(row.outputs),
+        inputParams: asParams(row.inputParams),
+        outputParams: asParams(row.outputParams)
       } satisfies AskNodeRun
     })
   }
@@ -232,6 +244,27 @@ function buildHistory(turns: AskTurn[], window = DEFAULT_HISTORY_WINDOW): ChatHi
 
 function asRecord(data: unknown): Record<string, unknown> {
   return data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+}
+
+function asParams(data: unknown): AskNodeParam[] {
+  if (!Array.isArray(data)) {
+    return []
+  }
+  const params: AskNodeParam[] = []
+  for (const item of data) {
+    const row = asRecord(item)
+    const name = typeof row.name === 'string' ? row.name : ''
+    if (!name) {
+      continue
+    }
+    params.push({
+      name,
+      type: typeof row.type === 'string' ? row.type : undefined,
+      selector: Array.isArray(row.selector) ? row.selector.map((part) => String(part)) : undefined,
+      value: row.value
+    })
+  }
+  return params
 }
 
 function normalizeClarify(data: unknown): Record<string, unknown> {
@@ -381,7 +414,9 @@ export function applyEvent(turn: AskTurn, name: string, data: unknown): void {
         type: typeof payload.type === 'string' ? payload.type : '',
         status: 'running',
         inputs: asRecord(payload.inputs),
-        outputs: {}
+        outputs: {},
+        inputParams: asParams(payload.inputParams),
+        outputParams: []
       }
       turn.nodeRuns = [...(turn.nodeRuns || []), run]
       turn.stages.push({
@@ -417,7 +452,11 @@ export function applyEvent(turn: AskTurn, name: string, data: unknown): void {
           error,
           durationMs: Number.isFinite(durationMs) ? durationMs : runs[idx].durationMs,
           inputs: Object.keys(inputs).length ? inputs : runs[idx].inputs,
-          outputs: Object.keys(outputs).length ? outputs : runs[idx].outputs
+          outputs: Object.keys(outputs).length ? outputs : runs[idx].outputs,
+          inputParams: asParams(payload.inputParams).length
+            ? asParams(payload.inputParams)
+            : runs[idx].inputParams,
+          outputParams: asParams(payload.outputParams)
         }
         turn.nodeRuns = runs
       } else {
@@ -432,7 +471,9 @@ export function applyEvent(turn: AskTurn, name: string, data: unknown): void {
             error,
             durationMs: Number.isFinite(durationMs) ? durationMs : undefined,
             inputs,
-            outputs
+            outputs,
+            inputParams: asParams(payload.inputParams),
+            outputParams: asParams(payload.outputParams)
           }
         ]
       }

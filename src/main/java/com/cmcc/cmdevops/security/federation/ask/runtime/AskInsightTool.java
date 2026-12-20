@@ -1,7 +1,6 @@
 package com.cmcc.cmdevops.security.federation.ask.runtime;
 
 import java.util.List;
-import java.util.function.Supplier;
 
 import org.springframework.stereotype.Component;
 
