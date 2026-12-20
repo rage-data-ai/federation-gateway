@@ -27,7 +27,7 @@
         <jena.version>6.2.0</jena.version>
         <trino.jdbc.version>476</trino.jdbc.version>
         <clickhouse.jdbc.version>0.8.2</clickhouse.jdbc.version>
-        <agentscope.version>2.0.4</agentscope.version>
+        <agentscope.version>2.0.5</agentscope.version>
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
 
