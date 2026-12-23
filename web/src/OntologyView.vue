@@ -727,7 +727,7 @@ function ensureConditions() {
           v-else-if="panel === 'overview'"
           class="primary"
           type="button"
-          title="旧「按表起草」已废弃；请按类/属性/关系/公理建模，用例生成见功能清单 F4"
+          title="请按类/属性/关系/公理建模；说明见 docs/ontology.md"
           @click="createKind(panelKind || 'concept')"
         >
           新建类
@@ -773,7 +773,7 @@ function ensureConditions() {
           ? '没有匹配的实体'
           : subjects.length
             ? '这个主题域还是空的，请新建类/属性/关系/公理'
-            : '本体还是空的，请在「类」中新建，或查看 docs/stardog-aligned-feature-list.md'
+            : '本体还是空的，请在「类」中新建，或查看 docs/ontology.md'
       }}</p>
       <div class="tree">
         <div
@@ -851,7 +851,7 @@ function ensureConditions() {
             <span>子类、等价限制、属性特性等；问数检索改为嵌入对齐 label/comment。</span>
           </li>
         </ol>
-        <p class="hint">旧「按表多阶段起草」已废弃。用例生成（Voicebox for Designer）见功能清单 F4。</p>
+        <p class="hint">按类、属性、关系、公理建模。说明见 docs/ontology.md。</p>
         <button class="primary" type="button" @click="createKind('concept')">新建类</button>
       </div>
       <div v-if="fresh.length" class="draft-note">
@@ -1031,7 +1031,7 @@ function ensureConditions() {
         aria-labelledby="versions-title"
       >
         <h3 id="versions-title">本体版本</h3>
-        <p class="hint">起草前会自动打 checkpoint；也可手动快照、对比变更或回滚。</p>
+        <p class="hint">写入前会自动打 checkpoint；也可手动快照、对比变更或回滚。</p>
         <p v-if="versionsNote" class="head-note">{{ versionsNote }}</p>
         <div class="actions" style="margin-bottom: 10px">
           <button type="button" :disabled="versionsBusy" @click="snapshotVersion">保存快照</button>
