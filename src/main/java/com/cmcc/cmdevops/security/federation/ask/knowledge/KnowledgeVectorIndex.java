@@ -25,13 +25,15 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * 知识向量索引。Milvus 集合字段：
- * {@code id, question, answer(问答对), year, version, dense_vector, sparse_vector}。
+ * {@code id, question, answer(问答对), sql, year, version, dense_vector, sparse_vector}。
+ * 旧集合 {@code ask_knowledge} 不能新增字段，因此写入 {@code ask_knowledge_v2}。
  * 稠密向量由 {@code question} 嵌入；稀疏向量为简易词袋（占位，供后续混合检索）。
  */
 @Component
 public class KnowledgeVectorIndex {
 
-    public static final String COLLECTION = "ask_knowledge";
+    public static final String LEGACY_COLLECTION = "ask_knowledge";
+    public static final String COLLECTION = "ask_knowledge_v2";
     public static final String DENSE_FIELD = "dense_vector";
     public static final String SPARSE_FIELD = "sparse_vector";
 
@@ -144,10 +146,11 @@ public class KnowledgeVectorIndex {
         String answer = item.answerPair() == null || item.answerPair().answer() == null
                 ? ""
                 : item.answerPair().answer();
+        String sql = item.answerPair() == null || item.answerPair().sql() == null ? "" : item.answerPair().sql();
         float[] dense = embed(question);
         Map<String, Float> sparse = sparseOf(question);
         if (milvus == null) {
-            memory.put(item.id(), new MemoryRow(dense, question, answer, item.yearOrDefault(), item.versionOrDefault()));
+            memory.put(item.id(), new MemoryRow(dense, question, answer, sql, item.yearOrDefault(), item.versionOrDefault()));
             return;
         }
         try {
@@ -156,6 +159,7 @@ public class KnowledgeVectorIndex {
             row.put("id", item.id());
             row.put("question", question);
             row.put("answer", answer);
+            row.put("sql", sql);
             row.put("year", item.yearOrDefault());
             row.put("version", item.versionOrDefault());
             row.put(DENSE_FIELD, toList(dense));
@@ -205,6 +209,18 @@ public class KnowledgeVectorIndex {
         }
     }
 
+    public void migrateApproved(List<AskKnowledge> approved) {
+        if (approved == null) {
+            return;
+        }
+        for (AskKnowledge item : approved) {
+            if (item != null && AskKnowledge.APPROVED.equals(item.status())) {
+                upsert(item);
+            }
+        }
+        log.info("ask_knowledge_v2 已迁入已审核知识 {} 条；旧集合 {} 保留", approved.size(), LEGACY_COLLECTION);
+    }
+
     public List<Hit> search(String question, int limit) {
         if (embedder == null) {
             return List.of();
@@ -225,7 +241,7 @@ public class KnowledgeVectorIndex {
                     "data", List.of(toList(query)),
                     "annsField", DENSE_FIELD,
                     "limit", Math.max(1, limit),
-                    "outputFields", List.of("id", "question", "answer", "year", "version")));
+                    "outputFields", List.of("id", "question", "answer", "sql", "year", "version")));
             return parseHits(response);
         } catch (RuntimeException e) {
             log.warn("Milvus 检索失败（不回退内存）: {}", e.toString());
@@ -248,6 +264,7 @@ public class KnowledgeVectorIndex {
                         HashingTermEmbedder.cosine(query, entry.getValue().dense()),
                         entry.getValue().question(),
                         entry.getValue().answer(),
+                        entry.getValue().sql(),
                         entry.getValue().year(),
                         entry.getValue().version()))
                 .sorted(Comparator.comparingDouble(Hit::score).reversed())
@@ -299,6 +316,7 @@ public class KnowledgeVectorIndex {
                 field("id", "Int64", true, null),
                 varchar("question", 2000),
                 varchar("answer", 16000),
+                varchar("sql", 8000),
                 varchar("year", 16),
                 varchar("version", 64),
                 Map.of(
@@ -353,6 +371,7 @@ public class KnowledgeVectorIndex {
             boolean hasDense = false;
             boolean hasSparse = false;
             boolean hasAnswer = false;
+            boolean hasSql = false;
             boolean hasYear = false;
             boolean hasVersion = false;
             boolean hasLegacyVector = false;
@@ -375,6 +394,9 @@ public class KnowledgeVectorIndex {
                 if ("answer".equals(name)) {
                     hasAnswer = true;
                 }
+                if ("sql".equals(name)) {
+                    hasSql = true;
+                }
                 if ("year".equals(name)) {
                     hasYear = true;
                 }
@@ -382,7 +404,7 @@ public class KnowledgeVectorIndex {
                     hasVersion = true;
                 }
             }
-            if (hasLegacyVector || !hasDense || !hasSparse || !hasAnswer || !hasYear || !hasVersion) {
+            if (hasLegacyVector || !hasDense || !hasSparse || !hasAnswer || !hasSql || !hasYear || !hasVersion) {
                 return SchemaStatus.LEGACY_OR_MISMATCH;
             }
             if (denseDim != null && denseDim != dim) {
@@ -442,6 +464,7 @@ public class KnowledgeVectorIndex {
                     double score = row.has("distance") ? row.path("distance").asDouble() : row.path("score").asDouble();
                     String entityQuestion = row.path("question").asString("");
                     String entityAnswer = row.path("answer").asString("");
+                    String entitySql = row.path("sql").asString("");
                     String year = row.path("year").asString("");
                     String version = row.path("version").asString("");
                     // 部分网关把标量放在 entity 子对象
@@ -453,6 +476,9 @@ public class KnowledgeVectorIndex {
                         if (entityAnswer.isBlank()) {
                             entityAnswer = entity.path("answer").asString("");
                         }
+                        if (entitySql.isBlank()) {
+                            entitySql = entity.path("sql").asString("");
+                        }
                         if (year.isBlank()) {
                             year = entity.path("year").asString("");
                         }
@@ -463,7 +489,7 @@ public class KnowledgeVectorIndex {
                             id = entity.path("id").asLong();
                         }
                     }
-                    hits.add(new Hit(id, score, entityQuestion, entityAnswer, year, version));
+                    hits.add(new Hit(id, score, entityQuestion, entityAnswer, entitySql, year, version));
                 }
             }
             return hits;
@@ -506,19 +532,20 @@ public class KnowledgeVectorIndex {
         DIM_MISMATCH
     }
 
-    private record MemoryRow(float[] dense, String question, String answer, String year, String version) {
+    private record MemoryRow(float[] dense, String question, String answer, String sql, String year, String version) {
     }
 
-    /** Milvus / 内存召回命中；answer 为问答对文本。 */
+    /** Milvus / 内存召回命中；answer 为问答对文本，sql 为完整 SQL。 */
     public record Hit(
             long id,
             double score,
             String question,
             String answer,
+            String sql,
             String year,
             String version) {
         public Hit(long id, double score) {
-            this(id, score, "", "", "", "");
+            this(id, score, "", "", "", "", "");
         }
     }
 }

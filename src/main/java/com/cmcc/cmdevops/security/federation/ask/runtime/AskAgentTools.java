@@ -46,6 +46,7 @@ public class AskAgentTools {
     private final AskPromptService prompts;
     private final MetadataVerifier metadataVerifier;
     private final double minConfidence;
+    private int fewShotTopK = 3;
     private final AtomicReference<AskListener> listener = new AtomicReference<>((event, data) -> {
     });
     private final AtomicReference<BusinessContext> context = new AtomicReference<>();
@@ -75,6 +76,10 @@ public class AskAgentTools {
         this.prompts = prompts;
     }
 
+    public void setFewShotTopK(int fewShotTopK) {
+        this.fewShotTopK = Math.max(1, fewShotTopK);
+    }
+
     public void bind(AskListener listener, BusinessContext context) {
         this.listener.set(listener == null ? (event, data) -> {
         } : listener);
@@ -100,6 +105,7 @@ public class AskAgentTools {
             hit.put("score", match.score());
             hit.put("question", match.knowledge().question());
             hit.put("answer", match.knowledge().answerPair() == null ? null : match.knowledge().answerPair().answer());
+            hit.put("sql", match.knowledge().answerPair() == null ? null : match.knowledge().answerPair().sql());
             hits.add(hit);
         }
         AskKnowledgeService.Match best = matches.isEmpty() ? null : matches.get(0);
@@ -107,15 +113,34 @@ public class AskAgentTools {
                 ? null
                 : best.knowledge().answerPair().answer();
         boolean answered = best != null && best.score() >= threshold && answer != null && !answer.isBlank();
+        List<Map<String, Object>> fewShot = new ArrayList<>();
+        if (!answered) {
+            int limit = fewShotTopK;
+            for (AskKnowledgeService.Match match : matches) {
+                String sql = match.knowledge().answerPair() == null ? null : match.knowledge().answerPair().sql();
+                if (sql == null || sql.isBlank()) {
+                    continue;
+                }
+                Map<String, Object> example = new LinkedHashMap<>();
+                example.put("question", match.knowledge().question());
+                example.put("sql", sql);
+                example.put("score", match.score());
+                fewShot.add(example);
+                if (fewShot.size() >= limit) {
+                    break;
+                }
+            }
+        }
         return new KnowledgeResult(
                 hits, best == null ? null : best.score(), best == null ? null : best.knowledge().id(), answer,
                 best == null || best.knowledge().answerPair() == null ? null : best.knowledge().answerPair().sql(),
-                answered ? "answered" : "continue");
+                answered ? "answered" : "continue",
+                fewShot);
     }
 
     public record KnowledgeResult(
             List<Map<String, Object>> hits, Double bestScore, Long knowledgeId, String answer, String sql,
-            String outcome) {}
+            String outcome, List<Map<String, Object>> fewShotExamples) {}
 
     /**
      * DataInsight 专用工具面：只暴露 {@code run_readonly_sql}。
