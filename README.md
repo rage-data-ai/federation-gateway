@@ -2,7 +2,7 @@
 
 按《跨源联邦查询应用技术选型 v2》的推荐方案实现：**Java 自研轻量网关 + Trino 联邦主引擎**。
 
-问数编排为 **Spring AI Alibaba StateGraph** 上的 Dify 风格 DAG：每个块声明输入/输出参数，下游只引用上游出参。DataInsight 块内仍用 AgentScope 调只读 SQL。本体三条路径见 `docs/stardog-aligned-feature-list.md`；非本体拆除规划见 `docs/non-ontology-rebuild-plan.md`。
+问数编排为 **Spring AI Alibaba StateGraph** 上的 Dify 风格 DAG：每个块声明输入/输出参数，下游只引用上游出参。DataInsight 块内仍用 AgentScope 调只读 SQL。本体见 [`docs/ontology.md`](docs/ontology.md)，问数见 [`docs/ask.md`](docs/ask.md)，文档目录见 [`docs/README.md`](docs/README.md)。
 
 网关负责鉴权、审计、配额、结果缓存、SQL 解析改写和智能路由；跨源 JOIN 交给 Trino。控制台提供本体管理与智能问数，并支持评价、补充提示词与建议。
 
@@ -23,7 +23,7 @@ HTTP /api/v1/query  ·  /api/v1/ask (SSE)
          MySQL/PG/CK            mysql / postgresql / clickhouse / …
 ```
 
-设计评估见 [`docs/design-review.md`](docs/design-review.md)；本体设计见 [`docs/ontology-design.md`](docs/ontology-design.md)；本地账号见 [`docs/auth.md`](docs/auth.md)；OIDC/JWT 见 [`docs/oidc.md`](docs/oidc.md)；嵌入 ADR 见 [`docs/adr/0001-term-embedding.md`](docs/adr/0001-term-embedding.md)；发版见 [`docs/RELEASING.md`](docs/RELEASING.md)。`mvn verify` 会生成 CycloneDX SBOM（`target/bom.json`）。前端另跑 `npm run test:e2e`（Playwright 冒烟/视觉基线 + axe）。
+文档目录见 [`docs/README.md`](docs/README.md)。本地账号见 [`docs/auth.md`](docs/auth.md)；OIDC/JWT 见 [`docs/oidc.md`](docs/oidc.md)；嵌入 ADR 见 [`docs/adr/0001-term-embedding.md`](docs/adr/0001-term-embedding.md)；发版见 [`docs/RELEASING.md`](docs/RELEASING.md)。`mvn verify` 会生成 CycloneDX SBOM（`target/bom.json`）。前端另跑 `npm run test:e2e`（Playwright 冒烟/视觉基线 + axe）。
 
 ## 快速开始
 
@@ -94,8 +94,7 @@ Milvus 为单机嵌入式 etcd + 本地存储（`docker/milvus/`），不另起 
 | GET/POST/PUT/DELETE | `/api/v1/ask/suggestions/**` | 对问数的建议：提出、修改、管理员处置、删除；采纳去向 `knowledge`/`prompt`/`ontology` |
 | GET/POST/PUT/DELETE | `/api/v1/ask/knowledge/**` | 共享知识正本；`POST .../search` 按问题召回已通过条目 |
 | GET/POST/PUT/DELETE | `/api/v1/ask/prompts/**` | 补充提示词（`global`≈Hermes `MEMORY.md`，`personal`≈`USER.md`）；`POST .../{id}/activate` 生效；`POST .../proposals` 从反馈生成草稿 |
-| POST | `/api/v1/ontology/draft` | 按表起草本体 |
-| GET/POST/PUT/DELETE | `/api/v1/ontology/**` | 本体读写与推理 |
+| GET/POST/PUT/DELETE | `/api/v1/ontology/**` | 本体读写、SPARQL（P1/P2/P3）、推理、健康检查与版本 |
 | PUT | `/api/v1/ontology/{name}/certified` | 审定概念/派生概念（问数优先） |
 | GET/POST | `/api/v1/ontology/versions/**` | 本体快照与回滚 |
 

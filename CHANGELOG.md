@@ -5,6 +5,7 @@
 ### Changed
 
 - 问数 DAG 改由 Spring AI Alibaba `StateGraph` 执行；块模型对齐 Dify，每块声明输入参数（selector/常量）和输出参数，SSE `node_start`/`node_finish` 带 `inputParams`/`outputParams`
+- 文档收敛为现行说明：本体见 `docs/ontology.md`，问数见 `docs/ask.md`；删除已过时的设计稿、成熟度对照、Stardog 功能清单、AgentScope 重构规划和旧设计评估
 
 ### Fixed
 
@@ -12,7 +13,7 @@
 
 ### Added
 
-- 本体健康检查：`GET /api/v1/ontology/health` + 控制台「健康检查」（映射缺口、未审定、孤儿实体等；见 `docs/ontology-maturity.md`）
+- 本体健康检查：`GET /api/v1/ontology/health` + 控制台「健康检查」（映射缺口、未审定、孤儿实体等；见 `docs/ontology.md`）
 - 本体版本 diff：`GET /api/v1/ontology/versions/{id}/diff` + 版本弹窗「对比」
 - 敏感字段落库加密：`FEDERATION_SECRETS_KEY` + AES-GCM；启动幂等迁移 `fed_llm` / `fed_ask_embed` / `fed_catalog`
 - 请求 ID：`X-Request-Id` + MDC `requestId`；日志 pattern 带 requestId
@@ -20,10 +21,10 @@
 - `fed_ask_run.app_id` 列与问数落库
 - 本地会话 HttpOnly Cookie `FED_SESSION`；控制台令牌改存 sessionStorage + `credentials: include`
 - 管理员 `POST /api/v1/users` 建号（自助注册关闭时的运维入口）
-- ChatFlow 编排预览：`POST /api/v1/ask/preview` 可读草稿/脏图；SSE `node_start`/`node_finish`；编排页预览抽屉、节点与走过边高亮、出参检查；不落正式问数历史（见 `docs/chatflow-preview.md`）
+- ChatFlow 编排预览：`POST /api/v1/ask/preview` 可读草稿/脏图；SSE `node_start`/`node_finish`；编排页预览抽屉、节点与走过边高亮、出参检查；不落正式问数历史
 - 本地账号：自助注册 / 密码登录（会话默认 24h、有请求续期）、管理员维护用户；控制台登录页与用户管理；见 `docs/auth.md`
 - 问数对话历史：按登录用户列出并回看自己的会话（`/api/v1/ask/conversations`）
-- 问数 ChatFlow 一期：可配置流程 / 发布应用（`docs/chatflow.md`）；`POST /api/v1/ask` 支持 `appId`
+- 问数 ChatFlow 一期：可配置流程 / 发布应用；`POST /api/v1/ask` 支持 `appId`
 - 问数流程画布：Vue Flow 可拖拽 DAG（节点/连线/分支条件）
 - 问数应用增删改查入口：编辑名称/说明、删除（归档）；`DELETE /api/v1/apps/{id}`
 - 智能问数 DAG 展开为知识库 / 本体 / 元数据 / SQL 洞察四阶段（运行仍折叠为一次 AskService）

@@ -14,7 +14,7 @@
    - 后端：`mvn -B verify`
    - 前端：`cd web && npm ci && npm run lint && npm run typecheck && npm test && npm run build`
    - 有 UI 变更时：`cd web && npm run test:e2e`（需本机 Chromium）
-3. 保持文档与行为一致（尤其是 README / `docs/ontology-design.md` / 鉴权说明 / `SECURITY.md`）。
+3. 保持文档与行为一致（尤其是 README / `docs/ontology.md` / `docs/ask.md` / 鉴权说明 / `SECURITY.md`）。
 4. 提交信息用现在时、说明「为什么」；PR 描述写清动机与验证方式。
 5. 发版见 [`docs/RELEASING.md`](docs/RELEASING.md)（打 `v*` 标签触发 Release 工作流）。
 
