@@ -3,7 +3,7 @@ package com.cmcc.cmdevops.security.federation.security;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.RedisClient;
 
 /**
  * Redis 实现的令牌吊销 denylist，适合多实例水平扩展。
@@ -14,14 +14,14 @@ public final class RedisTokenRevocationStore implements TokenRevocationStore, Au
     private static final Logger log = LoggerFactory.getLogger(RedisTokenRevocationStore.class);
     private static final String KEY_PREFIX = "fed:revoked:";
 
-    private final JedisPooled jedis;
+    private final RedisClient jedis;
 
     public RedisTokenRevocationStore(String redisUri) {
-        this.jedis = new JedisPooled(redisUri);
+        this.jedis = RedisClient.create(redisUri);
         log.info("Token revocation store: redis {}", redisUri.replaceAll("://.*@", "://***@"));
     }
 
-    RedisTokenRevocationStore(JedisPooled jedis) {
+    RedisTokenRevocationStore(RedisClient jedis) {
         this.jedis = jedis;
     }
 
@@ -32,7 +32,7 @@ public final class RedisTokenRevocationStore implements TokenRevocationStore, Au
 
     @Override
     public boolean isRevoked(String fingerprint) {
-        return Boolean.TRUE.equals(jedis.exists(KEY_PREFIX + fingerprint));
+        return jedis.exists(KEY_PREFIX + fingerprint);
     }
 
     @Override

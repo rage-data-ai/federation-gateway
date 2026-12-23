@@ -9,13 +9,13 @@ import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 
-import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.RedisClient;
 
 class RedisTokenRevocationStoreTest {
 
     @Test
     void revokeAndLookupUsePrefixedKeys() {
-        JedisPooled jedis = mock(JedisPooled.class);
+        RedisClient jedis = mock(RedisClient.class);
         when(jedis.exists("fed:revoked:abc")).thenReturn(true);
         when(jedis.exists("fed:revoked:missing")).thenReturn(false);
 
