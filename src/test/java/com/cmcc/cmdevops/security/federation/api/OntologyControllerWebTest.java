@@ -78,6 +78,9 @@ class OntologyControllerWebTest {
     @MockitoBean
     private com.cmcc.cmdevops.security.federation.ontology.OntologyNlQueryService nlQueryService;
 
+    @MockitoBean
+    private com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml;
+
     private final Snapshot empty = new Snapshot(List.of(), List.of(), List.of(), List.of(), List.of());
 
     @BeforeEach

@@ -134,6 +134,7 @@ export type OntologyCondition = {
 
 export type OntologyEntity = {
   name: string
+  iri?: string
   labelZh?: string
   labelEn?: string
   aliases?: string[]

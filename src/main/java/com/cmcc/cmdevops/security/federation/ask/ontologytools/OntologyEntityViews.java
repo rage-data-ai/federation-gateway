@@ -32,21 +32,22 @@ public final class OntologyEntityViews {
     }
 
     public ConceptView conceptView(OntologyIndex index, String name) {
-        Concept concept = index.concepts.get(name);
+        Concept concept = index.concept(name);
+        String conceptIri = concept == null ? OntologyVocabulary.resolveIri(name) : concept.iri();
         List<AttributeView> attributes = index.attributes.values().stream()
-                .filter(attribute -> name.equals(attribute.domain()))
+                .filter(attribute -> index.same(conceptIri, attribute.domain()))
                 .map(attribute -> attributeView(index, attribute))
                 .toList();
         // 关系邻域走 SPARQL（查 OWL），Snapshot 仅作回退。
-        List<String> related = relatedViaSparql(name);
+        List<String> related = relatedViaSparql(concept == null ? name : concept.name());
         if (related.isEmpty()) {
             related = index.relations.values().stream()
-                    .filter(relation -> name.equals(relation.domain()) || name.equals(relation.range()))
+                    .filter(relation -> index.same(conceptIri, relation.domain()) || index.same(conceptIri, relation.range()))
                     .map(Relation::name)
                     .toList();
         }
         List<String> derived = index.defined.values().stream()
-                .filter(defined -> name.equals(defined.base()))
+                .filter(defined -> index.same(conceptIri, defined.base()))
                 .map(DefinedConcept::name)
                 .toList();
         return new ConceptView(concept.name(), concept.labelZh(), concept.aliases(), concept.comment(), concept.parent(),
@@ -57,14 +58,14 @@ public final class OntologyEntityViews {
     public List<String> subConcepts(String name) {
         return queryService.select(OntologySparqlTemplates.classHierarchy(name), true).rows().stream()
                 .filter(row -> row.size() >= 2 && "child".equals(row.get(0)))
-                .map(row -> OntologyVocabulary.localName(row.get(1)))
+                .map(row -> OntologyVocabulary.displayName(row.get(1)))
                 .toList();
     }
 
     public List<String> relatedViaSparql(String name) {
         return queryService.select(OntologySparqlTemplates.classRelationships(name), true).rows().stream()
                 .filter(row -> !row.isEmpty())
-                .map(row -> OntologyVocabulary.localName(row.get(0)))
+                .map(row -> OntologyVocabulary.displayName(row.get(0)))
                 .distinct()
                 .toList();
     }
@@ -73,15 +74,16 @@ public final class OntologyEntityViews {
     public List<String> attributesViaSparql(String name) {
         return queryService.select(OntologySparqlTemplates.classAttributes(name), true).rows().stream()
                 .filter(row -> !row.isEmpty())
-                .map(row -> OntologyVocabulary.localName(row.get(0)))
+                .map(row -> OntologyVocabulary.displayName(row.get(0)))
                 .distinct()
                 .toList();
     }
 
     public static CodeView codeView(OntologyIndex index, Code code) {
         Attribute owner = index.codeOwner(code.codeList());
+        Concept ownerConcept = owner == null ? null : index.concept(owner.domain());
         return new CodeView(code.name(), code.codeList(), code.value(), code.labelZh(), code.aliases(),
-                owner == null ? null : owner.domain(),
+                ownerConcept == null ? (owner == null ? null : owner.domain()) : ownerConcept.name(),
                 owner == null ? null : owner.name(),
                 owner == null ? null : owner.column());
     }
@@ -91,14 +93,21 @@ public final class OntologyEntityViews {
                 .filter(code -> attribute.codeList().equals(code.codeList()))
                 .map(code -> codeView(index, code))
                 .toList();
+        Concept domain = index.concept(attribute.domain());
         return new AttributeView(attribute.name(), attribute.labelZh(), attribute.aliases(), attribute.comment(),
-                attribute.domain(), attribute.column(), attribute.datatype(), attribute.unit(), attribute.identifier(),
-                attribute.codeList(), codes);
+                domain == null ? attribute.domain() : domain.name(), attribute.column(), attribute.datatype(),
+                attribute.unit(), attribute.identifier(), attribute.codeList(), codes);
     }
 
     public static RelationView relationView(OntologyIndex index, Relation relation) {
+        Concept domain = index.concept(relation.domain());
+        Concept range = index.concept(relation.range());
+        Relation inverse = relation.inverse() == null ? null : index.relation(relation.inverse());
         return new RelationView(relation.name(), relation.labelZh(), relation.aliases(), relation.comment(),
-                relation.domain(), relation.range(), OntologyPathFinder.joinText(index, relation), relation.inverse(),
+                domain == null ? relation.domain() : domain.name(),
+                range == null ? relation.range() : range.name(),
+                OntologyPathFinder.joinText(index, relation),
+                inverse == null ? relation.inverse() : inverse.name(),
                 relation.transitive(), relation.functional());
     }
 
@@ -106,7 +115,7 @@ public final class OntologyEntityViews {
         List<String> readable = new ArrayList<>();
         List<String> sql = new ArrayList<>();
         for (Condition condition : defined.conditions()) {
-            Attribute attribute = index.attributes.get(condition.attribute());
+            Attribute attribute = index.attribute(condition.attribute());
             String label = attribute == null || attribute.labelZh() == null ? condition.attribute() : attribute.labelZh();
             readable.add(label + " " + condition.operator() + " " + condition.value());
             if (attribute != null && attribute.column() != null) {
@@ -115,8 +124,9 @@ public final class OntologyEntityViews {
                 sql.add(attribute.column() + " " + condition.operator() + " " + value);
             }
         }
-        Concept base = index.concepts.get(defined.base());
-        return new DefinedView(defined.name(), defined.labelZh(), defined.aliases(), defined.comment(), defined.base(),
+        Concept base = index.concept(defined.base());
+        return new DefinedView(defined.name(), defined.labelZh(), defined.aliases(), defined.comment(),
+                base == null ? defined.base() : base.name(),
                 base == null ? null : base.table(), readable,
                 sql.isEmpty() ? null : String.join(" AND ", sql), defined.definitionText(), defined.sqlExpression(),
                 defined.certified());

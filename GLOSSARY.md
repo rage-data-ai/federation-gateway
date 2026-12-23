@@ -30,7 +30,13 @@ _Avoid_: retrieve-only, RAG-only
 同一用户的多轮问数序列，用 conversationId 串联。
 
 **本体（Ontology）**:
-类 / 属性 / 关系 / 公理；控制台与 SPARQL P1/P2/P3 路径。
+OWL TBox：类 / 数据属性 / 对象属性 / 公理；控制台与 SPARQL P1/P2/P3 路径。
+
+**R2RML**:
+把关系表映射到 RDF 的 W3C 映射语言。本仓库用直接映射或上传文件推出 TBox，原文不保存。
+
+**直接映射（Direct Mapping）**:
+由已采集元数据生成的 R2RML，对应 Stardog `MappingGenerator`。
 
 **数据源（Catalog）**:
 联邦可查询的外部库连接配置。

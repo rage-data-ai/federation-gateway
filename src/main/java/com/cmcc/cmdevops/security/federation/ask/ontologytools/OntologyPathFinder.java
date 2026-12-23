@@ -40,10 +40,12 @@ public final class OntologyPathFinder {
                 continue;
             }
             String join = joinText(index, relation);
-            edges.computeIfAbsent(relation.domain(), ignored -> new ArrayList<>())
-                    .add(new PathStep(relation.name(), relation.labelZh(), relation.domain(), relation.range(), join, false));
-            edges.computeIfAbsent(relation.range(), ignored -> new ArrayList<>())
-                    .add(new PathStep(relation.name(), relation.labelZh(), relation.range(), relation.domain(), join, true));
+            String domain = nameOf(index, relation.domain());
+            String range = nameOf(index, relation.range());
+            edges.computeIfAbsent(domain, ignored -> new ArrayList<>())
+                    .add(new PathStep(relation.name(), relation.labelZh(), domain, range, join, false));
+            edges.computeIfAbsent(range, ignored -> new ArrayList<>())
+                    .add(new PathStep(relation.name(), relation.labelZh(), range, domain, join, true));
         }
         List<JoinPath> found = new ArrayList<>();
         Deque<List<PathStep>> queue = new ArrayDeque<>();
@@ -84,7 +86,12 @@ public final class OntologyPathFinder {
     }
 
     public static String tableOf(OntologyIndex index, String concept) {
-        Concept c = index.concepts.get(concept);
+        Concept c = index.concept(concept);
         return c == null || c.table() == null ? concept : c.table();
+    }
+
+    private static String nameOf(OntologyIndex index, String key) {
+        Concept concept = index.concept(key);
+        return concept == null ? key : concept.name();
     }
 }

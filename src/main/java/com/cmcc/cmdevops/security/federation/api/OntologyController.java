@@ -51,6 +51,7 @@ public class OntologyController {
     private final OntologyQueryService queryService;
     private final OntologyQueryBuilderService queryBuilderService;
     private final OntologyNlQueryService nlQueryService;
+    private final com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml;
 
     public OntologyController(
             OntologyRepository repository,
@@ -60,7 +61,8 @@ public class OntologyController {
             OntologyDiffService diff,
             OntologyQueryService queryService,
             OntologyQueryBuilderService queryBuilderService,
-            OntologyNlQueryService nlQueryService) {
+            OntologyNlQueryService nlQueryService,
+            com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml) {
         this.repository = repository;
         this.store = store;
         this.versions = versions;
@@ -69,6 +71,7 @@ public class OntologyController {
         this.queryService = queryService;
         this.queryBuilderService = queryBuilderService;
         this.nlQueryService = nlQueryService;
+        this.r2rml = r2rml;
     }
 
     @GetMapping
@@ -122,6 +125,55 @@ public class OntologyController {
     @GetMapping("/turtle")
     public ResponseEntity<String> turtle() {
         return ResponseEntity.ok().contentType(TURTLE).body(repository.turtle());
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PostMapping("/r2rml/generate")
+    public com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService.Result generateR2rml(
+            @RequestBody com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService.GenerateRequest body) {
+        return r2rml.generate(body);
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PostMapping("/r2rml/import")
+    public com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService.Result importR2rml(
+            @RequestBody com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService.ImportRequest body) {
+        return r2rml.importMapping(body);
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PostMapping("/embeddings/rebuild-milvus")
+    public Map<String, Object> rebuildMilvus() {
+        r2rml.rebuildMilvus();
+        return Map.of("success", true);
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PutMapping("/concepts/by-iri")
+    public Snapshot saveConceptByIri(@RequestBody Concept body) {
+        repository.saveConceptByIri(body);
+        return repository.snapshot();
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PutMapping("/attributes/by-iri")
+    public Snapshot saveAttributeByIri(@RequestBody Attribute body) {
+        repository.saveAttributeByIri(body);
+        return repository.snapshot();
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @PutMapping("/relations/by-iri")
+    public Snapshot saveRelationByIri(@RequestBody Relation body) {
+        repository.saveRelationByIri(body);
+        return repository.snapshot();
+    }
+
+    @RequireRole(GatewayRole.ADMIN)
+    @DeleteMapping("/entities/by-iri")
+    public Snapshot deleteByIri(@org.springframework.web.bind.annotation.RequestParam("iri") String iri) {
+        repository.deleteByIri(java.net.URLDecoder.decode(iri, StandardCharsets.UTF_8));
+        return repository.snapshot();
     }
 
     @RequireRole(GatewayRole.ADMIN)

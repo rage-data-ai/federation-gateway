@@ -152,17 +152,17 @@ public final class BusinessContextBuilder {
                 case "concept" -> matchSeeds.add(match.entity());
                 case "attribute" -> {
                     attributes.add(match.entity());
-                    addSeed(matchSeeds, index.attributes.get(match.entity()).domain());
+                    addSeed(matchSeeds, conceptName(index, index.attribute(match.entity()).domain()));
                 }
                 case "relation" -> {
-                    Relation relation = index.relations.get(match.entity());
+                    Relation relation = index.relation(match.entity());
                     relations.add(relation.name());
-                    addSeed(matchSeeds, relation.domain());
-                    addSeed(matchSeeds, relation.range());
+                    addSeed(matchSeeds, conceptName(index, relation.domain()));
+                    addSeed(matchSeeds, conceptName(index, relation.range()));
                 }
                 case "defined" -> {
                     defined.add(match.entity());
-                    addSeed(matchSeeds, index.defined.get(match.entity()).base());
+                    addSeed(matchSeeds, conceptName(index, index.defined.get(match.entity()).base()));
                 }
                 case "code" -> {
                     Code code = index.codes.get(match.entity());
@@ -172,7 +172,7 @@ public final class BusinessContextBuilder {
                         warnings.add("码值 " + code.name() + " 的集合 " + code.codeList() + " 没有挂在任何属性上，无法确定概念");
                     } else {
                         attributes.add(owner.name());
-                        addSeed(matchSeeds, owner.domain());
+                        addSeed(matchSeeds, conceptName(index, owner.domain()));
                     }
                 }
                 default -> {
@@ -282,8 +282,8 @@ public final class BusinessContextBuilder {
         for (Match match : matches) {
             switch (match.kind()) {
                 case "concept" -> mentioned.add(match.entity());
-                case "attribute" -> addSeed(mentioned, index.attributes.get(match.entity()).domain());
-                case "defined" -> addSeed(mentioned, index.defined.get(match.entity()).base());
+                case "attribute" -> addSeed(mentioned, conceptName(index, index.attribute(match.entity()).domain()));
+                case "defined" -> addSeed(mentioned, conceptName(index, index.defined.get(match.entity()).base()));
                 default -> {
                 }
             }
@@ -301,7 +301,7 @@ public final class BusinessContextBuilder {
             }
             List<Match> kept = group.stream().filter(match -> {
                 Attribute owner = index.codeOwner(index.codes.get(match.entity()).codeList());
-                return owner != null && mentioned.contains(owner.domain());
+                return owner != null && mentioned.contains(conceptName(index, owner.domain()));
             }).toList();
             if (kept.isEmpty() || kept.size() == group.size()) {
                 continue;
@@ -363,6 +363,14 @@ public final class BusinessContextBuilder {
         if (concept != null) {
             seeds.add(concept);
         }
+    }
+
+    private static String conceptName(OntologyIndex index, String key) {
+        if (key == null) {
+            return null;
+        }
+        var concept = index.concept(key);
+        return concept == null ? key : concept.name();
     }
 
     /**

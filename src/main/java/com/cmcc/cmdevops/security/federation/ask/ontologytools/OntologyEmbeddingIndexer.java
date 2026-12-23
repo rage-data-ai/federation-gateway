@@ -27,17 +27,20 @@ public class OntologyEmbeddingIndexer {
     private final TermEmbedder embedder;
     private final OntologyEmbeddingStore store;
     private final PgvectorTermRetriever pgvector;
+    private final com.cmcc.cmdevops.security.federation.ontology.OntologyTermIndex milvusTerms;
 
     @Autowired
     public OntologyEmbeddingIndexer(
             OntologyRepository repository,
             FederationProperties properties,
             OntologyEmbeddingStore store,
-            PgvectorTermRetriever pgvector) {
+            PgvectorTermRetriever pgvector,
+            com.cmcc.cmdevops.security.federation.ontology.OntologyTermIndex milvusTerms) {
         this.repository = repository;
         this.embedder = OntologyTools.termEmbedderOf(properties);
         this.store = store;
         this.pgvector = pgvector;
+        this.milvusTerms = milvusTerms;
     }
 
     OntologyEmbeddingIndexer(
@@ -45,10 +48,20 @@ public class OntologyEmbeddingIndexer {
             TermEmbedder embedder,
             OntologyEmbeddingStore store,
             PgvectorTermRetriever pgvector) {
+        this(repository, embedder, store, pgvector, null);
+    }
+
+    OntologyEmbeddingIndexer(
+            OntologyRepository repository,
+            TermEmbedder embedder,
+            OntologyEmbeddingStore store,
+            PgvectorTermRetriever pgvector,
+            com.cmcc.cmdevops.security.federation.ontology.OntologyTermIndex milvusTerms) {
         this.repository = repository;
         this.embedder = embedder;
         this.store = store;
         this.pgvector = pgvector;
+        this.milvusTerms = milvusTerms;
     }
 
     @EventListener
@@ -67,6 +80,14 @@ public class OntologyEmbeddingIndexer {
         OntologyEmbeddingIndex index = OntologyEmbeddingIndex.rebuild(lexicon, embedder, store);
         if (pgvector != null && pgvector.enabled()) {
             pgvector.upsert(lexicon, embedder);
+        }
+        if (milvusTerms != null) {
+            try {
+                milvusTerms.rebuild(repository.snapshot());
+            } catch (RuntimeException e) {
+                log.warn("同步 ontology_terms 失败: {}", e.toString());
+                throw e;
+            }
         }
         log.info("ontology embedding index persisted (terms={}, fingerprint={})", index.size(), index.fingerprint());
         return index;

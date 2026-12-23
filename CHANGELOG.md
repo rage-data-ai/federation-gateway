@@ -13,6 +13,8 @@
 
 ### Added
 
+- 从已采集元数据生成直接映射或导入 R2RML，推出 OWL TBox，投影 `fed:` 注解，并同步写入 Milvus `ontology_terms`；控制台可生成、导入并查看 diff
+- 本体快照与索引按完整 IRI 识别类 / 数据属性 / 对象属性；带 `/` 的 IRI 用 by-iri 接口编辑
 - 本体健康检查：`GET /api/v1/ontology/health` + 控制台「健康检查」（映射缺口、未审定、孤儿实体等；见 `docs/ontology.md`）
 - 本体版本 diff：`GET /api/v1/ontology/versions/{id}/diff` + 版本弹窗「对比」
 - 敏感字段落库加密：`FEDERATION_SECRETS_KEY` + AES-GCM；启动幂等迁移 `fed_llm` / `fed_ask_embed` / `fed_catalog`

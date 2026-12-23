@@ -32,6 +32,7 @@ import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.iri;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.localName;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.requireName;
+import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.resolveIri;
 
 import java.io.StringWriter;
 import java.util.ArrayList;
@@ -126,9 +127,15 @@ public class OntologyRepository {
                 .filter(concept -> Objects.equals(normalizeSubject(concept.subject()), wanted))
                 .toList();
         Set<String> names = new java.util.LinkedHashSet<>();
-        concepts.forEach(concept -> names.add(concept.name()));
+        Set<String> iris = new java.util.LinkedHashSet<>();
+        concepts.forEach(concept -> {
+            names.add(concept.name());
+            iris.add(concept.iri());
+        });
+        java.util.function.Predicate<String> owned = key -> key != null
+                && (names.contains(key) || iris.contains(key) || iris.contains(resolveIri(key)));
         List<Attribute> attributes = snapshot.attributes().stream()
-                .filter(attribute -> names.contains(attribute.domain()))
+                .filter(attribute -> owned.test(attribute.domain()))
                 .toList();
         Set<String> lists = new java.util.LinkedHashSet<>();
         attributes.forEach(attribute -> {
@@ -138,10 +145,10 @@ public class OntologyRepository {
         });
         return new Snapshot(concepts, attributes,
                 snapshot.relations().stream()
-                        .filter(relation -> names.contains(relation.domain()) && names.contains(relation.range()))
+                        .filter(relation -> owned.test(relation.domain()) && owned.test(relation.range()))
                         .toList(),
                 snapshot.codes().stream().filter(code -> lists.contains(code.codeList())).toList(),
-                snapshot.definedConcepts().stream().filter(defined -> names.contains(defined.base())).toList());
+                snapshot.definedConcepts().stream().filter(defined -> owned.test(defined.base())).toList());
     }
 
     /** 把一个主题域整体改名。目标名字已有概念时两个主题域合并。 */
@@ -289,7 +296,7 @@ public class OntologyRepository {
             return null;
         }
         String table = store.read(model -> notBlank(attribute.domain())
-                ? string(model.getResource(iri(attribute.domain())), MAPPED_TABLE)
+                ? string(model.getResource(resolveIri(attribute.domain())), MAPPED_TABLE)
                 : null);
         return resolveCodeList(table, attribute);
     }
@@ -313,7 +320,7 @@ public class OntologyRepository {
             String listName = null;
             if (notBlank(attribute.codeList())) {
                 String table = notBlank(attribute.domain())
-                        ? string(model.getResource(iri(attribute.domain())), MAPPED_TABLE)
+                        ? string(model.getResource(resolveIri(attribute.domain())), MAPPED_TABLE)
                         : null;
                 listName = resolveCodeList(table, attribute);
                 requireName(listName, "码值集合");
@@ -426,7 +433,7 @@ public class OntologyRepository {
         store.write(model -> {
             Resource baseConcept = ref(model, defined.base(), "基类");
             for (Condition condition : conditions) {
-                Resource attribute = model.getResource(iri(String.valueOf(condition.attribute())));
+                Resource attribute = model.getResource(resolveIri(String.valueOf(condition.attribute())));
                 Resource owner = attribute.getPropertyResourceValue(RDFS.domain);
                 if (owner != null && !Objects.equals(subjectOf(owner), subjectOf(baseConcept))) {
                     throw new IllegalArgumentException("条件属性 " + condition.attribute() + " 属于 " + localName(owner.getURI())
@@ -482,22 +489,194 @@ public class OntologyRepository {
         }
         store.clear();
         for (Concept concept : snapshot.concepts() == null ? List.<Concept>of() : snapshot.concepts()) {
-            saveConcept(concept);
+            saveConceptByIri(concept);
         }
         for (Attribute attribute : snapshot.attributes() == null ? List.<Attribute>of() : snapshot.attributes()) {
-            saveAttribute(attribute);
+            saveAttributeByIri(attribute);
         }
         for (Code code : snapshot.codes() == null ? List.<Code>of() : snapshot.codes()) {
             saveCode(code);
         }
         for (Relation relation : snapshot.relations() == null ? List.<Relation>of() : snapshot.relations()) {
-            saveRelation(relation);
+            saveRelationByIri(relation);
         }
         for (DefinedConcept defined : snapshot.definedConcepts() == null ? List.<DefinedConcept>of() : snapshot.definedConcepts()) {
-            saveDefinedConcept(defined);
+            saveDefinedConceptByIri(defined);
         }
 
         ontologyMutated();
+    }
+
+    public void saveConceptByIri(Concept concept) {
+        String entityIri = requireIri(concept.iri() != null ? concept.iri() : concept.name(), "类");
+        String subject = normalizeSubject(concept.subject());
+        store.write(model -> {
+            Resource current = model.getResource(entityIri);
+            requireSameSubject(model, current, subject);
+            if (notBlank(concept.parent())) {
+                Resource parent = ref(model, concept.parent(), "父类");
+                if (!parent.equals(current) && !Objects.equals(subjectOf(parent), subject)) {
+                    throw new IllegalArgumentException("父类 " + concept.parent() + " 在" + subjectText(subjectOf(parent))
+                            + "，概念 " + concept.name() + " 在" + subjectText(subject) + "；只有同主题域的概念能关联");
+                }
+            }
+            Resource r = OntologyRdfIO.replaceIri(model, entityIri, OWL2.Class);
+            describe(model, r, concept.labelZh(), concept.labelEn(), concept.aliases(), concept.comment());
+            if (notBlank(concept.parent())) {
+                r.addProperty(RDFS.subClassOf, ref(model, concept.parent(), "父类"));
+            }
+            addString(r, SUBJECT, subject);
+            addString(r, MAPPED_TABLE, concept.table());
+            addString(r, TIME_COLUMN, concept.timeColumn());
+            if (concept.largeTable()) {
+                r.addLiteral(LARGE_TABLE, true);
+            }
+            if (concept.certified()) {
+                r.addLiteral(CERTIFIED, true);
+            }
+        });
+        ontologyMutated();
+    }
+
+    public void saveAttributeByIri(Attribute attribute) {
+        String entityIri = requireIri(attribute.iri() != null ? attribute.iri() : attribute.name(), "数据属性");
+        String datatype = attribute.datatype() == null || attribute.datatype().isBlank() ? "string" : attribute.datatype();
+        if (!DATATYPES.contains(datatype)) {
+            throw new IllegalArgumentException("不支持的数据类型: " + datatype + "，可选 " + DATATYPES);
+        }
+        store.write(model -> {
+            Resource existing = model.getResource(entityIri);
+            Resource previousList = existing.getPropertyResourceValue(CODE_LIST);
+            String listName = null;
+            if (notBlank(attribute.codeList())) {
+                String table = notBlank(attribute.domain())
+                        ? string(model.getResource(resolveIri(attribute.domain())), MAPPED_TABLE)
+                        : null;
+                listName = resolveCodeList(table, attribute);
+                requireName(listName, "码值集合");
+                requireSingleOwner(model, model.getResource(iri(listName)), existing, attribute.domain());
+            }
+            Resource r = OntologyRdfIO.replaceIri(model, entityIri, OWL2.DatatypeProperty);
+            describe(model, r, attribute.labelZh(), attribute.labelEn(), attribute.aliases(), attribute.comment());
+            if (notBlank(attribute.domain())) {
+                r.addProperty(RDFS.domain, ref(model, attribute.domain(), "domain"));
+            }
+            r.addProperty(RDFS.range, model.createResource(XSD + datatype));
+            addString(r, MAPPED_COLUMN, attribute.column());
+            addString(r, UNIT, attribute.unit());
+            if (attribute.identifier()) {
+                r.addLiteral(IDENTIFIER, true);
+            }
+            Resource list = listName == null ? null : valueSet(model, listName);
+            if (list != null) {
+                r.addProperty(CODE_LIST, list);
+            }
+            if (previousList != null && !previousList.equals(list)) {
+                releaseValueSet(model, previousList, list);
+            }
+        });
+        ontologyMutated();
+    }
+
+    public void saveRelationByIri(Relation relation) {
+        String entityIri = requireIri(relation.iri() != null ? relation.iri() : relation.name(), "关系");
+        store.write(model -> {
+            if (notBlank(relation.domain()) && notBlank(relation.range())) {
+                Resource domain = ref(model, relation.domain(), "domain");
+                Resource range = ref(model, relation.range(), "range");
+                if (!Objects.equals(subjectOf(domain), subjectOf(range))) {
+                    throw new IllegalArgumentException(relation.domain() + " 在" + subjectText(subjectOf(domain)) + "，"
+                            + relation.range() + " 在" + subjectText(subjectOf(range)) + "；只有同主题域的概念能建立关系");
+                }
+            }
+            Resource existing = model.getResource(entityIri);
+            dropInverse(model, existing);
+            Resource r = OntologyRdfIO.replaceIri(model, entityIri, OWL2.ObjectProperty);
+            describe(model, r, relation.labelZh(), relation.labelEn(), relation.aliases(), relation.comment());
+            if (notBlank(relation.domain())) {
+                r.addProperty(RDFS.domain, ref(model, relation.domain(), "domain"));
+            }
+            if (notBlank(relation.range())) {
+                r.addProperty(RDFS.range, ref(model, relation.range(), "range"));
+            }
+            addString(r, JOIN_FROM, relation.joinFrom());
+            addString(r, JOIN_TO, relation.joinTo());
+            if (relation.transitive()) {
+                r.addProperty(RDF.type, OWL2.TransitiveProperty);
+            }
+            if (relation.functional()) {
+                r.addProperty(RDF.type, OWL2.FunctionalProperty);
+            }
+            if (notBlank(relation.inverse())) {
+                Resource inverse = model.getResource(resolveIri(relation.inverse()));
+                ensureKind(model, inverse, OWL2.ObjectProperty);
+                inverse.addProperty(RDF.type, OWL2.ObjectProperty);
+                inverse.addProperty(OWL2.inverseOf, r);
+            }
+        });
+        ontologyMutated();
+    }
+
+    public void saveDefinedConceptByIri(DefinedConcept defined) {
+        String entityIri = requireIri(defined.iri() != null ? defined.iri() : defined.name(), "派生概念");
+        List<Condition> conditions = defined.conditions() == null ? List.of() : defined.conditions();
+        store.write(model -> {
+            Resource baseConcept = ref(model, defined.base(), "基类");
+            Resource r = OntologyRdfIO.replaceIri(model, entityIri, OWL2.Class);
+            describe(model, r, defined.labelZh(), defined.labelEn(), defined.aliases(), defined.comment());
+            r.addProperty(RDFS.subClassOf, baseConcept);
+            List<RDFNode> members = new ArrayList<>();
+            members.add(baseConcept);
+            for (Condition condition : conditions) {
+                members.add(restriction(model, condition));
+            }
+            Resource intersection = model.createResource()
+                    .addProperty(RDF.type, OWL2.Class)
+                    .addProperty(OWL2.intersectionOf, model.createList(members.iterator()));
+            r.addProperty(OWL2.equivalentClass, intersection);
+            addString(r, DEFINITION_TEXT, defined.definitionText());
+            addString(r, SQL_EXPRESSION, defined.sqlExpression());
+            if (defined.certified()) {
+                r.addLiteral(CERTIFIED, true);
+            }
+        });
+        ontologyMutated();
+    }
+
+    public void deleteByIri(String entityIri) {
+        String iriValue = requireIri(entityIri, "实体");
+        store.write(model -> {
+            Resource r = model.getResource(iriValue);
+            if (!model.contains(r, null, (RDFNode) null)) {
+                throw new IllegalArgumentException("本体中不存在: " + entityIri);
+            }
+            dropOwnedAttributes(model, r);
+            dropInverse(model, r);
+            removeDeep(model, r);
+            model.removeAll(null, null, r);
+        });
+        ontologyMutated();
+    }
+
+    public String exportTurtle() {
+        return turtle();
+    }
+
+    public void restoreTurtle(String ttl) {
+        store.write(model -> {
+            model.removeAll();
+            if (ttl != null && !ttl.isBlank()) {
+                model.read(new java.io.StringReader(ttl), null, "TTL");
+            }
+        });
+        ontologyMutated();
+    }
+
+    private static String requireIri(String value, String what) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(what + " IRI 不能为空");
+        }
+        return resolveIri(value.trim());
     }
 
     public void delete(String name) {

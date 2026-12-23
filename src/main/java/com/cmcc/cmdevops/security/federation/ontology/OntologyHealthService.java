@@ -48,6 +48,9 @@ public class OntologyHealthService {
     HealthReport assess(Snapshot snapshot, List<TableSnapshot> tables) {
         List<Issue> issues = new ArrayList<>();
         Set<String> conceptNames = snapshot.concepts().stream().map(Concept::name).collect(Collectors.toCollection(LinkedHashSet::new));
+        Set<String> conceptIris = snapshot.concepts().stream().map(Concept::iri).collect(Collectors.toCollection(LinkedHashSet::new));
+        java.util.function.Predicate<String> knownConcept = key -> key != null && (conceptNames.contains(key) || conceptIris.contains(key)
+                || conceptIris.contains(OntologyVocabulary.resolveIri(key)));
         Map<String, TableSnapshot> tablesByKey = new LinkedHashMap<>();
         for (TableSnapshot table : tables) {
             if (table != null && table.key() != null) {
@@ -79,7 +82,7 @@ public class OntologyHealthService {
                             "时间列不存在：" + concept.timeColumn(), "核对元数据列名或修正 timeColumn"));
                 }
             }
-            if (!blank(concept.parent()) && !conceptNames.contains(concept.parent())) {
+            if (!blank(concept.parent()) && !knownConcept.test(concept.parent())) {
                 issues.add(issue(ERROR, "broken_parent", "concept", concept.name(),
                         "父概念不存在：" + concept.parent(), "修复 parent 或补建父概念"));
             }
@@ -94,13 +97,15 @@ public class OntologyHealthService {
         }
 
         for (Attribute attribute : snapshot.attributes()) {
-            if (blank(attribute.domain()) || !conceptNames.contains(attribute.domain())) {
+            if (blank(attribute.domain()) || !knownConcept.test(attribute.domain())) {
                 issues.add(issue(ERROR, "orphan_attribute", "attribute", attribute.name(),
                         "属性所属概念缺失：" + nullToEmpty(attribute.domain()), "改 domain 或删除孤儿属性"));
                 continue;
             }
             Concept owner = snapshot.concepts().stream()
-                    .filter(c -> c.name().equals(attribute.domain())).findFirst().orElse(null);
+                    .filter(c -> c.name().equals(attribute.domain()) || c.iri().equals(attribute.domain())
+                            || c.iri().equals(OntologyVocabulary.resolveIri(attribute.domain())))
+                    .findFirst().orElse(null);
             if (blank(attribute.column())) {
                 issues.add(issue(WARN, "attribute_unmapped_column", "attribute", attribute.name(),
                         "属性未映射列", "填写 column，否则无法用于过滤/投影"));
@@ -118,8 +123,8 @@ public class OntologyHealthService {
         }
 
         for (Relation relation : snapshot.relations()) {
-            if (blank(relation.domain()) || !conceptNames.contains(relation.domain())
-                    || blank(relation.range()) || !conceptNames.contains(relation.range())) {
+            if (blank(relation.domain()) || !knownConcept.test(relation.domain())
+                    || blank(relation.range()) || !knownConcept.test(relation.range())) {
                 issues.add(issue(ERROR, "broken_relation_ends", "relation", relation.name(),
                         "关系两端概念不完整", "补全 domain/range 到已有概念"));
             }
@@ -130,7 +135,7 @@ public class OntologyHealthService {
         }
 
         Set<String> ownedLists = snapshot.attributes().stream()
-                .filter(a -> !blank(a.codeList()) && conceptNames.contains(a.domain()))
+                .filter(a -> !blank(a.codeList()) && knownConcept.test(a.domain()))
                 .map(Attribute::codeList)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         for (Code code : snapshot.codes()) {
@@ -141,7 +146,7 @@ public class OntologyHealthService {
         }
 
         for (DefinedConcept defined : snapshot.definedConcepts()) {
-            if (blank(defined.base()) || !conceptNames.contains(defined.base())) {
+            if (blank(defined.base()) || !knownConcept.test(defined.base())) {
                 issues.add(issue(ERROR, "broken_defined_base", "defined", defined.name(),
                         "派生概念基类缺失：" + nullToEmpty(defined.base()), "修复 base"));
             }

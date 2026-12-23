@@ -16,9 +16,11 @@ import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.TIME_COLUMN;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.UNIT;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.VALUE_SET;
+import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.displayName;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.iri;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.localName;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.requireName;
+import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.resolveIri;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -75,17 +77,17 @@ final class OntologyRdfIO {
                 defined.add(readDefined(model, r));
             } else {
                 concepts.add(new Concept(
-                        localName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
-                        objectName(r, RDFS.subClassOf), string(r, MAPPED_TABLE), string(r, TIME_COLUMN),
-                        bool(r, LARGE_TABLE), string(r, SUBJECT), bool(r, CERTIFIED)));
+                        displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
+                        objectIri(r, RDFS.subClassOf), string(r, MAPPED_TABLE), string(r, TIME_COLUMN),
+                        bool(r, LARGE_TABLE), string(r, SUBJECT), bool(r, CERTIFIED), r.getURI()));
             }
         });
 
         List<Attribute> attributes = new ArrayList<>();
         model.listSubjectsWithProperty(RDF.type, OWL2.DatatypeProperty).forEachRemaining(r -> attributes.add(new Attribute(
-                localName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
-                objectName(r, RDFS.domain), objectName(r, RDFS.range), string(r, MAPPED_COLUMN), string(r, UNIT),
-                bool(r, IDENTIFIER), objectName(r, CODE_LIST))));
+                displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
+                objectIri(r, RDFS.domain), datatypeName(r), string(r, MAPPED_COLUMN), string(r, UNIT),
+                bool(r, IDENTIFIER), objectName(r, CODE_LIST), r.getURI())));
 
         List<Relation> relations = new ArrayList<>();
         model.listSubjectsWithProperty(RDF.type, OWL2.ObjectProperty).forEachRemaining(r -> {
@@ -94,11 +96,11 @@ final class OntologyRdfIO {
             }
             Resource inverse = model.listSubjectsWithProperty(OWL2.inverseOf, r).nextOptional().orElse(null);
             relations.add(new Relation(
-                    localName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
-                    objectName(r, RDFS.domain), objectName(r, RDFS.range), string(r, JOIN_FROM), string(r, JOIN_TO),
-                    inverse == null ? null : localName(inverse.getURI()),
+                    displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
+                    objectIri(r, RDFS.domain), objectIri(r, RDFS.range), string(r, JOIN_FROM), string(r, JOIN_TO),
+                    inverse == null ? null : inverse.getURI(),
                     r.hasProperty(RDF.type, OWL2.TransitiveProperty),
-                    r.hasProperty(RDF.type, OWL2.FunctionalProperty)));
+                    r.hasProperty(RDF.type, OWL2.FunctionalProperty), r.getURI()));
         });
 
         List<Code> codes = new ArrayList<>();
@@ -109,8 +111,8 @@ final class OntologyRdfIO {
                     .map(type -> localName(type.getURI()))
                     .findFirst()
                     .orElse(null);
-            codes.add(new Code(localName(r.getURI()), codeList, string(r, CODE_VALUE),
-                    label(r, "zh"), label(r, "en"), aliases(r), comment(r)));
+            codes.add(new Code(displayName(r.getURI()), codeList, string(r, CODE_VALUE),
+                    label(r, "zh"), label(r, "en"), aliases(r), comment(r), r.getURI()));
         });
 
         concepts.sort(Comparator.comparing(Concept::name));
@@ -129,7 +131,7 @@ final class OntologyRdfIO {
         if (list != null) {
             for (RDFNode member : list.as(RDFList.class).asJavaList()) {
                 if (member.isURIResource()) {
-                    base = localName(member.asResource().getURI());
+                    base = member.asResource().getURI();
                 } else {
                     Condition condition = readRestriction(member.asResource());
                     if (condition != null) {
@@ -138,12 +140,12 @@ final class OntologyRdfIO {
                 }
             }
         }
-        return new DefinedConcept(localName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
-                base, conditions, string(r, DEFINITION_TEXT), string(r, SQL_EXPRESSION), bool(r, CERTIFIED));
+        return new DefinedConcept(displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
+                base, conditions, string(r, DEFINITION_TEXT), string(r, SQL_EXPRESSION), bool(r, CERTIFIED), r.getURI());
     }
 
     private static Condition readRestriction(Resource restriction) {
-        String attribute = objectName(restriction, OWL2.onProperty);
+        String attribute = objectIri(restriction, OWL2.onProperty);
         if (restriction.hasProperty(OWL2.hasValue)) {
             return new Condition(attribute, "=", lexical(restriction.getProperty(OWL2.hasValue).getObject()));
         }
@@ -164,8 +166,7 @@ final class OntologyRdfIO {
     }
 
     static Resource restriction(Model model, Condition condition) {
-        requireName(condition.attribute(), "条件属性");
-        Resource attribute = model.getResource(iri(condition.attribute()));
+        Resource attribute = ref(model, condition.attribute(), "条件属性");
         if (!attribute.hasProperty(RDF.type, OWL2.DatatypeProperty)) {
             throw new IllegalArgumentException("条件引用的数据属性不存在: " + condition.attribute());
         }
@@ -208,7 +209,11 @@ final class OntologyRdfIO {
     }
 
     static Resource replace(Model model, String name, Resource kind) {
-        Resource r = model.getResource(iri(name));
+        return replaceIri(model, iri(name), kind);
+    }
+
+    static Resource replaceIri(Model model, String entityIri, Resource kind) {
+        Resource r = model.getResource(entityIri);
         ensureKind(model, r, kind);
         removeDeep(model, r);
         return r.addProperty(RDF.type, kind);
@@ -230,12 +235,24 @@ final class OntologyRdfIO {
     }
 
     static Resource ref(Model model, String name, String what) {
-        requireName(name, what);
-        Resource r = model.getResource(iri(name));
+        String entityIri = resolveRef(name, what);
+        Resource r = model.getResource(entityIri);
         if (!model.contains(r, RDF.type, (RDFNode) null)) {
             throw new IllegalArgumentException(what + " 引用的实体不存在: " + name);
         }
         return r;
+    }
+
+    static String resolveRef(String name, String what) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException(what + " 不能为空");
+        }
+        String value = name.trim();
+        if (OntologyVocabulary.isAbsoluteIri(value) || !OntologyVocabulary.isManualName(value)) {
+            return resolveIri(value);
+        }
+        requireName(value, what);
+        return iri(value);
     }
 
     static Resource valueSet(Model model, String name) {
@@ -399,6 +416,21 @@ final class OntologyRdfIO {
     static String objectName(Resource r, Property property) {
         Resource value = r.getPropertyResourceValue(property);
         return value == null || value.isAnon() ? null : localName(value.getURI());
+    }
+
+    static String objectIri(Resource r, Property property) {
+        Resource value = r.getPropertyResourceValue(property);
+        return value == null || value.isAnon() ? null : value.getURI();
+    }
+
+    /** 数据属性 range 仍用 xsd 本地名（integer / string），与保存接口一致。 */
+    static String datatypeName(Resource r) {
+        String iri = objectIri(r, RDFS.range);
+        if (iri == null) {
+            return null;
+        }
+        int hash = iri.lastIndexOf('#');
+        return hash >= 0 ? iri.substring(hash + 1) : iri;
     }
 
     static String lexical(RDFNode node) {

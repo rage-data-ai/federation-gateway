@@ -102,6 +102,9 @@ federation:
     pgvector-ivfflat-lists: ${FEDERATION_ASK_PGVECTOR_IVFFLAT_LISTS:100}
     pgvector-hnsw-m: ${FEDERATION_ASK_PGVECTOR_HNSW_M:16}
     pgvector-hnsw-ef-construction: ${FEDERATION_ASK_PGVECTOR_HNSW_EF_CONSTRUCTION:64}
+  r2rml:
+    base-iri: https://cmdevops.cmcc.com/ontology/soc#
+    on-conflict: skip
   kafka-mappings: {}
   vector:
     default-k: 10
