@@ -6,6 +6,10 @@
 
 - 问数 DAG 改由 Spring AI Alibaba `StateGraph` 执行；块模型对齐 Dify，每块声明输入参数（selector/常量）和输出参数，SSE `node_start`/`node_finish` 带 `inputParams`/`outputParams`
 
+### Fixed
+
+- 令牌吊销 Redis 客户端改用 Jedis 8 的 `RedisClient`，适配 Spring Boot 4.2 解析到的 Jedis 8（`JedisPooled` 已移除）
+
 ### Added
 
 - 本体健康检查：`GET /api/v1/ontology/health` + 控制台「健康检查」（映射缺口、未审定、孤儿实体等；见 `docs/ontology-maturity.md`）
