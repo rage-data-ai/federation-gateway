@@ -1,0 +1,145 @@
+package com.cmcc.cmdevops.security.federation.ask.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import com.cmcc.cmdevops.security.federation.ask.AnswerabilityChecker.Answerability;
+import com.cmcc.cmdevops.security.federation.ask.AskRequest;
+import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.MetadataReport;
+import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.TableInfo;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.EntityHit;
+import com.cmcc.cmdevops.security.federation.ask.SqlGuard;
+import com.cmcc.cmdevops.security.federation.ask.feedback.AskRun;
+import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
+import com.cmcc.cmdevops.security.federation.ask.feedback.MemoryAskFeedbackStore;
+import com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskDag;
+
+/** 执行真实 StateGraph，只替代外部工具。 */
+class AskDagTest {
+    private static final String QUESTION = "顾客统计\n统计活跃人数";
+    private static final String TABLE = "mysql.shop.customer";
+    private static final List<Map<String, Object>> EXAMPLES = List.of(Map.of("sql", "SELECT count(*) FROM " + TABLE));
+    private final AskInsightTool insight = mock(AskInsightTool.class);
+    private final AskAgentTools tools = mock(AskAgentTools.class);
+    private final AskDag dag = new AskDag(insight, 0.92);
+    private final MemoryAskFeedbackStore store = new MemoryAskFeedbackStore();
+    private final List<String> nodes = new ArrayList<>();
+    private final AskRequest initial = new AskRequest(QUESTION, List.of(), "chat");
+
+    private AskRun run(AskRequest request) {
+        AskResume resume = AskResume.resolve(request, "alice", store);
+        AskRunRecorder recorder = new AskRunRecorder(request, "alice", (event, data) -> {
+            if ("node_finish".equals(event)) {
+                nodes.add((String) ((Map<?, ?>) data).get("nodeId"));
+            }
+        }, 0);
+        recorder.setFewShotExamples(resume.fewShotExamples());
+        recorder.emit("run", Map.of("selectedEntities", resume.selectedEntities()));
+        var reply = dag.run(QUESTION, resume, request.resumeRunId() != null, tools, recorder);
+        recorder.recordTerminal(reply.event(), reply.payload());
+        AskRun run = recorder.toRun(1);
+        store.saveRun(run);
+        return run;
+    }
+
+    @Test
+    void knowledgeShortCircuitsAndFailureNeverFallsThrough() {
+        when(tools.executeKnowledge(eq(QUESTION), anyInt(), anyDouble()))
+                .thenReturn(new AskAgentTools.KnowledgeResult(List.of(), 1d, 1L, "命中", null, "answered", List.of()))
+                .thenThrow(new IllegalStateException("internal"));
+        assertEquals("命中", run(initial).answer());
+        assertEquals("知识库执行失败，请检查配置或重试", run(initial).error());
+        assertEquals(List.of("knowledge", "knowledge"), nodes);
+        verifyNoInteractions(insight);
+    }
+
+    @Test
+    void choicesAndExamplesSurviveMultipleDecisionsAndChangedDefinitions() throws Exception {
+        setup();
+        when(tools.executeAlignBusinessContext(QUESTION, List.of())).thenReturn(context(true, "原口径"));
+        when(tools.executeAlignBusinessContext(QUESTION, List.of("Shop")))
+                .thenReturn(context(false, "原口径"), context(false, "新口径"));
+        AskRun choice = run(initial);
+        assertEquals(AskRun.CLARIFY, choice.status());
+        AskRequest select = new AskRequest(QUESTION, List.of(), "chat", null, List.of("Shop"), choice.id(), false);
+        assertThrows(IllegalArgumentException.class, () -> AskResume.resolve(select, "bob", store));
+        assertThrows(IllegalArgumentException.class, () -> run(
+                new AskRequest(QUESTION, List.of(), "chat", null, List.of("Other"), choice.id(), false)));
+        AskRun confirm = run(select);
+        assertThrows(IllegalArgumentException.class, () -> run(select));
+        AskRun changed = run(confirm(confirm));
+        assertEquals(AskRun.CLARIFY, changed.status());
+        assertTrue(changed.evidence().get("clarify").toString().contains("新口径"));
+        verifyNoInteractions(insight);
+        assertEquals("结果", run(confirm(changed)).answer());
+        verify(tools).executeKnowledge(eq(QUESTION), anyInt(), anyDouble());
+        verify(insight).execute(eq(QUESTION), any(), any(), any(), anyString(), eq(tools), eq(EXAMPLES));
+    }
+
+    @Test
+    void neighborhoodFailureAndMissingColumnsBlockAnalysis() throws Exception {
+        setup();
+        when(tools.executeClassNeighborhood("Shop")).thenThrow(new IllegalStateException("internal"))
+                .thenReturn(Map.of("rows", List.of()));
+        assertEquals(AskRun.ERROR, run(initial).status());
+        assertEquals("tbox_sparql", nodes.getLast());
+        when(tools.executeVerifyAskMetadata(any())).thenReturn(new MetadataReport(List.of(), List.of("缺列"), List.of()));
+        assertEquals(AskRun.CLARIFY, run(initial).status());
+        assertEquals("metadata", nodes.getLast());
+        verifyNoInteractions(insight);
+    }
+
+    private AskRequest confirm(AskRun parent) {
+        return new AskRequest(QUESTION, List.of(), "chat", null, List.of(), parent.id(), true);
+    }
+
+    private void setup() throws Exception {
+        when(tools.executeKnowledge(eq(QUESTION), anyInt(), anyDouble())).thenReturn(
+                new AskAgentTools.KnowledgeResult(List.of(), null, null, null, null, "continue", EXAMPLES));
+        when(tools.executeAlignBusinessContext(QUESTION, List.of())).thenReturn(context(false, null));
+        when(tools.executeCheckAnswerability(any())).thenReturn(
+                new Answerability(true, 1, "ok", List.of(), List.of(), "继续"));
+        when(tools.executeResolveConceptTables(any())).thenReturn(
+                Map.of("mappedCount", 1L, "conceptTables", Map.of("Shop", TABLE)));
+        when(tools.executeClassNeighborhood("Shop")).thenReturn(Map.of("rows", List.of()));
+        when(tools.executeBuildSqlScope(any(), any())).thenReturn(new SqlGuard.Scope(Set.of(TABLE), Map.of()));
+        var table = new TableInfo(TABLE, "Shop", null, List.of(), List.of("id"));
+        when(tools.executeVerifyAskMetadata(any())).thenReturn(new MetadataReport(List.of(table), List.of(), List.of()));
+        when(insight.configured()).thenReturn(true);
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AskInsightTool.Result("结果", null));
+    }
+
+    private BusinessContext context(boolean ambiguous, String definition) {
+        var shop = new EntityHit("Shop", "concept", "门店", "顾客", "alias", 1);
+        var online = new EntityHit("Web", "concept", "线上", "顾客", "alias", 1);
+        var concept = new ConceptView("Shop", "门店", List.of(), null, null, List.of(), TABLE,
+                null, false, true, List.of(), List.of(), List.of());
+        var axiom = new AxiomView("Active", "活跃", List.of(), null, "Shop", TABLE,
+                List.of(), null, definition, "count(*)", false);
+        return new BusinessContext(ambiguous ? OntologyTools.STATUS_AMBIGUOUS : OntologyTools.STATUS_OK, 1,
+                ambiguous ? List.of(shop, online) : List.of(shop), List.of(concept), List.of(), List.of(),
+                definition == null ? List.of() : List.of(axiom), List.of(), List.of(), List.of(), List.of());
+    }
+}
