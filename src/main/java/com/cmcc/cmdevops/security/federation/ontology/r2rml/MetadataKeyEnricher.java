@@ -8,6 +8,8 @@ import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+
 import com.cmcc.cmdevops.security.federation.catalog.CatalogRecord;
 import com.cmcc.cmdevops.security.federation.catalog.CatalogRegistry;
 import com.cmcc.cmdevops.security.federation.engine.QueryExecutor;
@@ -66,6 +68,9 @@ public class MetadataKeyEnricher {
         return copies;
     }
 
+    @SuppressFBWarnings(
+            value = "SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE",
+            justification = "Trino discovery SQL has no bind API here; catalog/schema are sanitized by quote()/escape()")
     private void fillComments(String catalog, String schema, String type, List<TableSnapshot> tables) {
         Map<String, TableSnapshot> byName = new LinkedHashMap<>();
         for (TableSnapshot table : tables) {
