@@ -5,6 +5,7 @@ import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
+import com.cmcc.cmdevops.security.federation.ask.AskListener;
 import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.MetadataReport;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
@@ -39,24 +40,15 @@ public class AskInsightTool {
             SqlGuard.Scope scope,
             MetadataReport report,
             String sessionId,
-            AskAgentTools tools) {
-        return execute(question, context, scope, report, sessionId, tools, List.of());
-    }
-
-    public Result execute(
-            String question,
-            BusinessContext context,
-            SqlGuard.Scope scope,
-            MetadataReport report,
-            String sessionId,
             AskAgentTools tools,
-            List<Map<String, Object>> fewShotExamples) {
+            List<Map<String, Object>> fewShotExamples,
+            AskListener listener) {
         List<String> seeds = context.concepts().stream().map(c -> c.name()).toList();
         Toolkit toolkit = new Toolkit();
-        toolkit.registerTool(tools.insightSqlTool(scope));
+        toolkit.registerTool(tools.insightSqlTool(scope, listener));
         String examples = formatFewShot(fewShotExamples);
         String base = """
-                你是联邦问数 DataInsight 环节。上游已完成：本体对齐 → TBox SPARQL → 映射表抽取 → 元数据核对。
+                你负责根据已对齐的本体和已核对的元数据回答问数问题。
                 只允许调用 run_readonly_sql 执行 SELECT（表名必须 catalog.schema.table，且仅限：%s）。
                 禁止编造未工具返回的数字；根据查询结果给出简明结论。
                 种子类：%s

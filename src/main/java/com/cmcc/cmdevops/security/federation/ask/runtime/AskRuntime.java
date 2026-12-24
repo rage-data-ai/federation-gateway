@@ -6,7 +6,6 @@ import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.cmcc.cmdevops.security.federation.ask.AnswerabilityChecker;
@@ -17,19 +16,14 @@ import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskFeedbackStore;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
-import com.cmcc.cmdevops.security.federation.ask.ontologytools.OntologyEntityViews;
-import com.cmcc.cmdevops.security.federation.ask.prompt.AskPromptService;
 import com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskDag;
 import com.cmcc.cmdevops.security.federation.config.FederationProperties;
-import com.cmcc.cmdevops.security.federation.metadata.MetadataStore;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyQueryService;
 import com.cmcc.cmdevops.security.federation.security.GatewayUser;
 import com.cmcc.cmdevops.security.federation.service.QueryService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 问数门面：Spring AI Alibaba StateGraph 跑 Dify 风格 DAG。
- * 编排只串联块的入参 / 出参 / outcome；具体处理是显式工具步骤。
+ * 接收问数请求、恢复业务检查点并记录 StateGraph 执行结果。
  */
 @Service
 public class AskRuntime {
@@ -43,40 +37,18 @@ public class AskRuntime {
 
     public AskRuntime(
             OntologyTools ontologyTools,
-            OntologyQueryService ontologyQuery,
             QueryService queryService,
-            AgentScopeModelFactory models,
             FederationProperties properties,
             ObjectMapper mapper,
             AskFeedbackStore feedbackStore,
-            MetadataStore metadataStore,
             MetadataVerifier verifier,
             AskKnowledgeService knowledge,
-            AskPromptService prompts) {
-        this(ontologyTools, ontologyQuery, queryService, models, properties, mapper, feedbackStore,
-                metadataStore, verifier, knowledge, prompts, new AskInsightTool(models, prompts));
-    }
-
-    @Autowired
-    public AskRuntime(
-            OntologyTools ontologyTools,
-            OntologyQueryService ontologyQuery,
-            QueryService queryService,
-            AgentScopeModelFactory models,
-            FederationProperties properties,
-            ObjectMapper mapper,
-            AskFeedbackStore feedbackStore,
-            MetadataStore metadataStore,
-            MetadataVerifier verifier,
-            AskKnowledgeService knowledge,
-            AskPromptService prompts,
             AskInsightTool insightTool) {
         this.feedbackStore = feedbackStore;
-        OntologyEntityViews views = new OntologyEntityViews(ontologyQuery);
-        // 图可共享，工具持有本轮监听器、SQL 范围和查询结果，不能在请求之间复用。
+        // 图可共享，工具持有本轮发起人和查询结果，不能在请求之间复用。
         this.newTools = () -> {
-            AskAgentTools tools = new AskAgentTools(ontologyTools, views, ontologyQuery, queryService, mapper,
-                    metadataStore, verifier, properties.getAsk().getMinConfidence(), knowledge, prompts);
+            AskAgentTools tools = new AskAgentTools(ontologyTools, queryService, mapper, verifier,
+                    properties.getAsk().getMinConfidence(), knowledge);
             tools.setFewShotTopK(properties.getAsk().getFewShotTopK());
             return tools;
         };

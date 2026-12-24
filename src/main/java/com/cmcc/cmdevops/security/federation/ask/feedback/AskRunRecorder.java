@@ -122,11 +122,6 @@ public final class AskRunRecorder implements AskListener {
             case "sql" -> sqls.add(data);
             case "node_finish" -> {
                 if (data instanceof Map<?, ?> payload) {
-                    if ("knowledge".equals(payload.get("nodeId"))
-                            && payload.get("outputs") instanceof Map<?, ?> outputs
-                            && outputs.get("fewShotExamples") instanceof List<?> examples) {
-                        fewShotExamples = List.copyOf(examples);
-                    }
                     Map<String, Object> run = new LinkedHashMap<>();
                     run.put("nodeId", payload.get("nodeId"));
                     run.put("title", payload.get("title"));
@@ -135,8 +130,6 @@ public final class AskRunRecorder implements AskListener {
                     run.put("durationMs", payload.get("durationMs"));
                     run.put("inputs", payload.get("inputs"));
                     run.put("outputs", payload.get("outputs"));
-                    run.put("inputParams", payload.get("inputParams"));
-                    run.put("outputParams", payload.get("outputParams"));
                     if (payload.get("error") != null) {
                         run.put("error", payload.get("error"));
                     }

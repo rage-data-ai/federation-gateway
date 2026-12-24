@@ -7,8 +7,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -16,7 +18,6 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +30,6 @@ import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.EntityHit;
-import com.cmcc.cmdevops.security.federation.ask.SqlGuard;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRun;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.MemoryAskFeedbackStore;
@@ -69,7 +69,7 @@ class AskDagTest {
                 .thenReturn(new AskAgentTools.KnowledgeResult(List.of(), 1d, 1L, "命中", null, "answered", List.of()))
                 .thenThrow(new IllegalStateException("internal"));
         assertEquals("命中", run(initial).answer());
-        assertEquals("知识库执行失败，请检查配置或重试", run(initial).error());
+        assertEquals("知识检索执行失败，请检查配置或重试", run(initial).error());
         assertEquals(List.of("knowledge", "knowledge"), nodes);
         verifyNoInteractions(insight);
     }
@@ -94,18 +94,40 @@ class AskDagTest {
         verifyNoInteractions(insight);
         assertEquals("结果", run(confirm(changed)).answer());
         verify(tools).executeKnowledge(eq(QUESTION), anyInt(), anyDouble());
-        verify(insight).execute(eq(QUESTION), any(), any(), any(), anyString(), eq(tools), eq(EXAMPLES));
+        verify(insight).execute(eq(QUESTION), any(), any(), any(), anyString(), eq(tools), eq(EXAMPLES), any());
     }
 
     @Test
-    void neighborhoodFailureAndMissingColumnsBlockAnalysis() throws Exception {
+    void fullPathVerifiesMappedTablesAndPreservesLargeTableScope() {
         setup();
-        when(tools.executeClassNeighborhood("Shop")).thenThrow(new IllegalStateException("internal"))
-                .thenReturn(Map.of("rows", List.of()));
-        assertEquals(AskRun.ERROR, run(initial).status());
-        assertEquals("tbox_sparql", nodes.getLast());
-        when(tools.executeVerifyAskMetadata(any())).thenReturn(new MetadataReport(List.of(), List.of("缺列"), List.of()));
+        assertEquals("结果", run(initial).answer());
+        assertEquals(List.of("knowledge", "ontology_align", "check_answerability", "metadata", "insight"), nodes);
+        verify(insight).execute(eq(QUESTION), any(),
+                argThat(scope -> scope.tables().contains(TABLE)
+                        && "created_at".equals(scope.largeTables().get(TABLE))),
+                any(), anyString(), eq(tools), eq(EXAMPLES), any());
+    }
+
+    @Test
+    void missingMappingDoesNotFetchMetadataOrRunAnalysis() {
+        setup();
+        when(tools.executeAlignBusinessContext(QUESTION, List.of())).thenReturn(context(false, null, null));
         assertEquals(AskRun.CLARIFY, run(initial).status());
+        assertEquals("metadata", nodes.getLast());
+        verify(tools, never()).executeVerifyAskMetadata(any());
+        verifyNoInteractions(insight);
+    }
+
+    @Test
+    void unverifiedTablesAndMetadataErrorsBlockAnalysis() {
+        setup();
+        when(tools.executeVerifyAskMetadata(any()))
+                .thenReturn(new MetadataReport(List.of(), List.of("缺列"), List.of()))
+                .thenReturn(new MetadataReport(List.of(), List.of(), List.of()))
+                .thenThrow(new IllegalStateException("internal"));
+        assertEquals(AskRun.CLARIFY, run(initial).status());
+        assertEquals(AskRun.CLARIFY, run(initial).status());
+        assertEquals(AskRun.ERROR, run(initial).status());
         assertEquals("metadata", nodes.getLast());
         verifyNoInteractions(insight);
     }
@@ -114,28 +136,28 @@ class AskDagTest {
         return new AskRequest(QUESTION, List.of(), "chat", null, List.of(), parent.id(), true);
     }
 
-    private void setup() throws Exception {
+    private void setup() {
         when(tools.executeKnowledge(eq(QUESTION), anyInt(), anyDouble())).thenReturn(
                 new AskAgentTools.KnowledgeResult(List.of(), null, null, null, null, "continue", EXAMPLES));
         when(tools.executeAlignBusinessContext(QUESTION, List.of())).thenReturn(context(false, null));
         when(tools.executeCheckAnswerability(any())).thenReturn(
                 new Answerability(true, 1, "ok", List.of(), List.of(), "继续"));
-        when(tools.executeResolveConceptTables(any())).thenReturn(
-                Map.of("mappedCount", 1L, "conceptTables", Map.of("Shop", TABLE)));
-        when(tools.executeClassNeighborhood("Shop")).thenReturn(Map.of("rows", List.of()));
-        when(tools.executeBuildSqlScope(any(), any())).thenReturn(new SqlGuard.Scope(Set.of(TABLE), Map.of()));
-        var table = new TableInfo(TABLE, "Shop", null, List.of(), List.of("id"));
+        var table = new TableInfo(TABLE, "Shop", "created_at", List.of(), List.of("id"));
         when(tools.executeVerifyAskMetadata(any())).thenReturn(new MetadataReport(List.of(table), List.of(), List.of()));
         when(insight.configured()).thenReturn(true);
-        when(insight.execute(any(), any(), any(), any(), any(), any(), any()))
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new AskInsightTool.Result("结果", null));
     }
 
     private BusinessContext context(boolean ambiguous, String definition) {
+        return context(ambiguous, definition, TABLE);
+    }
+
+    private BusinessContext context(boolean ambiguous, String definition, String table) {
         var shop = new EntityHit("Shop", "concept", "门店", "顾客", "alias", 1);
         var online = new EntityHit("Web", "concept", "线上", "顾客", "alias", 1);
-        var concept = new ConceptView("Shop", "门店", List.of(), null, null, List.of(), TABLE,
-                null, false, true, List.of(), List.of(), List.of());
+        var concept = new ConceptView("Shop", "门店", List.of(), null, null, List.of(), table,
+                "created_at", true, true, List.of(), List.of(), List.of());
         var axiom = new AxiomView("Active", "活跃", List.of(), null, "Shop", TABLE,
                 List.of(), null, definition, "count(*)", false);
         return new BusinessContext(ambiguous ? OntologyTools.STATUS_AMBIGUOUS : OntologyTools.STATUS_OK, 1,
