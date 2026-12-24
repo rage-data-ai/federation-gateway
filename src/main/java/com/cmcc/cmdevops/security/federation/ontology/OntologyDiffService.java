@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 
@@ -46,8 +46,8 @@ public class OntologyDiffService {
         diffEntities(changes, "attribute", index(base.attributes(), Attribute::name), index(head.attributes(), Attribute::name));
         diffEntities(changes, "relation", index(base.relations(), Relation::name), index(head.relations(), Relation::name));
         diffEntities(changes, "code", index(base.codes(), Code::name), index(head.codes(), Code::name));
-        diffEntities(changes, "defined", index(base.definedConcepts(), DefinedConcept::name),
-                index(head.definedConcepts(), DefinedConcept::name));
+        diffEntities(changes, "axiom", index(base.axioms(), Axiom::name),
+                index(head.axioms(), Axiom::name));
         changes.sort(Comparator.comparing(Change::kind).thenComparing(Change::name).thenComparing(Change::op));
 
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -108,7 +108,7 @@ public class OntologyDiffService {
             tip(hints, "range", lr.range(), rr.range());
             tip(hints, "joinFrom", lr.joinFrom(), rr.joinFrom());
             tip(hints, "joinTo", lr.joinTo(), rr.joinTo());
-        } else if (left instanceof DefinedConcept ld && right instanceof DefinedConcept rd) {
+        } else if (left instanceof Axiom ld && right instanceof Axiom rd) {
             tip(hints, "base", ld.base(), rd.base());
             tip(hints, "certified", String.valueOf(ld.certified()), String.valueOf(rd.certified()));
             tip(hints, "sqlExpression", ld.sqlExpression(), rd.sqlExpression());

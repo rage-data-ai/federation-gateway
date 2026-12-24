@@ -4,6 +4,7 @@ public class ColumnSnapshot {
 
     private String name;
     private String type;
+    private String comment;
 
     public ColumnSnapshot() {
     }
@@ -11,6 +12,12 @@ public class ColumnSnapshot {
     public ColumnSnapshot(String name, String type) {
         this.name = name;
         this.type = type;
+    }
+
+    public ColumnSnapshot(String name, String type, String comment) {
+        this.name = name;
+        this.type = type;
+        this.comment = comment;
     }
 
     public String getName() {
@@ -27,5 +34,13 @@ public class ColumnSnapshot {
 
     public void setType(String type) {
         this.type = type;
+    }
+
+    public String getComment() {
+        return comment;
+    }
+
+    public void setComment(String comment) {
+        this.comment = comment;
     }
 }

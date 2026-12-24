@@ -1,5 +1,7 @@
 package com.cmcc.cmdevops.security.federation.ontology;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -34,6 +36,8 @@ public class OntologyStore {
 
     private final Dataset dataset;
     private Model snapshot;
+    private final AtomicInteger bulkDepth = new AtomicInteger();
+    private final AtomicBoolean pendingReason = new AtomicBoolean();
 
     @Autowired
     public OntologyStore(FederationProperties properties) {
@@ -60,9 +64,30 @@ public class OntologyStore {
     public void write(Consumer<Model> action) {
         dataset.executeWrite(() -> {
             action.accept(dataset.getDefaultModel());
-            reason();
+            if (bulkDepth.get() > 0) {
+                pendingReason.set(true);
+            } else {
+                reason();
+            }
         });
         invalidate();
+    }
+
+    /** 批量写入期间推迟推理，结束时再物化一次。 */
+    public void beginBulk() {
+        bulkDepth.incrementAndGet();
+    }
+
+    public void endBulk() {
+        int depth = bulkDepth.decrementAndGet();
+        if (depth < 0) {
+            bulkDepth.set(0);
+            return;
+        }
+        if (depth == 0 && pendingReason.compareAndSet(true, false)) {
+            dataset.executeWrite(this::reason);
+            invalidate();
+        }
     }
 
     /** 按当前断言重新推理并写回推理图。 */

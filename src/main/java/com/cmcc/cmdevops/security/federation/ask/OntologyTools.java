@@ -32,7 +32,7 @@ import com.cmcc.cmdevops.security.federation.ontology.OntologyRepository;
 
 
 /**
- * Ontology 智能体的只读工具。只回答业务语义：概念、属性、码值、关系路径、派生定义；
+ * Ontology 智能体的只读工具。只回答业务语义：概念、属性、码值、关系路径、公理；
  */
 @Component
 public class OntologyTools {
@@ -216,7 +216,7 @@ public class OntologyTools {
         return pathFinder.findPaths(new OntologyIndex(repository.snapshot()), from, to);
     }
 
-    public List<DefinedView> listDefinedConcepts() {
+    public List<AxiomView> listAxioms() {
         OntologyIndex index = new OntologyIndex(repository.snapshot());
         return index.defined.values().stream()
                 .map(defined -> OntologyEntityViews.definedView(index, defined))
@@ -300,7 +300,7 @@ public class OntologyTools {
             boolean certified,
             List<AttributeView> attributes,
             List<String> relations,
-            List<String> definedConcepts) {
+            List<String> axioms) {
     }
 
     public record RelationView(
@@ -316,7 +316,7 @@ public class OntologyTools {
             boolean functional) {
     }
 
-    public record DefinedView(
+    public record AxiomView(
             String name,
             String labelZh,
             List<String> aliases,
@@ -343,7 +343,7 @@ public class OntologyTools {
             List<ConceptView> concepts,
             List<AttributeView> attributes,
             List<RelationView> relations,
-            List<DefinedView> definedConcepts,
+            List<AxiomView> axioms,
             List<CodeView> codes,
             List<JoinPath> paths,
             List<String> warnings,

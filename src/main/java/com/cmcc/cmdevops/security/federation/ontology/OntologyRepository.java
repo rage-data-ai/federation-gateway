@@ -29,6 +29,7 @@ import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.SUBJECT;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.TIME_COLUMN;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.UNIT;
+import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.VALUE_SET;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.iri;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.localName;
 import static com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary.requireName;
@@ -57,7 +58,7 @@ import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Condition;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 
@@ -72,6 +73,7 @@ public class OntologyRepository {
 
     private final OntologyStore store;
     private final ApplicationEventPublisher events;
+    private final java.util.concurrent.atomic.AtomicInteger bulkDepth = new java.util.concurrent.atomic.AtomicInteger();
 
     public OntologyRepository(OntologyStore store) {
         this(store, null);
@@ -85,6 +87,24 @@ public class OntologyRepository {
 
     public Snapshot snapshot() {
         return store.read(OntologyRdfIO::snapshotOf);
+    }
+
+    /** 生成等多步写入时推迟逐条推理和向量重建。 */
+    public void beginBulk() {
+        bulkDepth.incrementAndGet();
+        store.beginBulk();
+    }
+
+    public void endBulk() {
+        store.endBulk();
+        int depth = bulkDepth.decrementAndGet();
+        if (depth < 0) {
+            bulkDepth.set(0);
+            return;
+        }
+        if (depth == 0) {
+            ontologyMutated();
+        }
     }
 
     /** 不分主题域的全部实体。实体名是全局唯一的，起名查重要用它。 */
@@ -120,7 +140,7 @@ public class OntologyRepository {
         }
     }
 
-    /** 只保留一个主题域的概念，以及跟随这些概念的属性、关系、码值和派生概念。 */
+    /** 只保留一个主题域的概念，以及跟随这些概念的属性、关系、码值和公理。 */
     public static Snapshot scope(Snapshot snapshot, String subject) {
         String wanted = normalizeSubject(subject);
         List<Concept> concepts = snapshot.concepts().stream()
@@ -148,22 +168,23 @@ public class OntologyRepository {
                         .filter(relation -> owned.test(relation.domain()) && owned.test(relation.range()))
                         .toList(),
                 snapshot.codes().stream().filter(code -> lists.contains(code.codeList())).toList(),
-                snapshot.definedConcepts().stream().filter(defined -> owned.test(defined.base())).toList());
+                snapshot.axioms().stream().filter(defined -> owned.test(defined.base())).toList());
     }
 
     /** 把一个主题域整体改名。目标名字已有概念时两个主题域合并。 */
     public void renameSubject(String from, String to) {
         String source = normalizeSubject(from);
         String target = normalizeSubject(to);
-        if (source == null || target == null) {
+        if (target == null) {
             throw new IllegalArgumentException("主题域名称不能为空");
         }
         store.write(model -> {
-            List<Resource> concepts = model.listSubjectsWithProperty(SUBJECT).toList().stream()
-                    .filter(concept -> source.equals(string(concept, SUBJECT)))
+            List<Resource> concepts = model.listSubjectsWithProperty(RDF.type, OWL2.Class).toList().stream()
+                    .filter(OntologyRepository::isBusinessClass)
+                    .filter(concept -> Objects.equals(subjectOf(concept), source))
                     .toList();
             if (concepts.isEmpty()) {
-                throw new IllegalArgumentException("主题域不存在: " + source);
+                throw new IllegalArgumentException(source == null ? "未分主题域是空的" : "主题域不存在: " + source);
             }
             for (Resource concept : concepts) {
                 concept.removeAll(SUBJECT);
@@ -174,11 +195,102 @@ public class OntologyRepository {
         ontologyMutated();
     }
 
+    /**
+     * 删除一个主题域：该域下的类，以及跟随它们的属性、关系、码值和公理一并去掉。
+     * 空名字表示未分主题域，同时清掉没有归属类的残留实体。
+     */
+    public void deleteSubject(String subject) {
+        String source = normalizeSubject(subject);
+        store.write(model -> {
+            List<Resource> concepts = model.listSubjectsWithProperty(RDF.type, OWL2.Class).toList().stream()
+                    .filter(OntologyRepository::isBusinessClass)
+                    .filter(concept -> Objects.equals(subjectOf(concept), source))
+                    .toList();
+            boolean unassigned = source == null;
+            if (!unassigned && concepts.isEmpty()) {
+                throw new IllegalArgumentException("主题域不存在: " + source);
+            }
+            if (unassigned && concepts.isEmpty() && !hasUnassignedLeftovers(model)) {
+                throw new IllegalArgumentException("未分主题域是空的");
+            }
+            for (Resource concept : concepts) {
+                dropOwnedAttributes(model, concept);
+                dropInverse(model, concept);
+                removeDeep(model, concept);
+                model.removeAll(null, null, concept);
+            }
+            if (unassigned) {
+                dropUnassignedLeftovers(model);
+            }
+        });
+        ontologyMutated();
+    }
+
     private static String normalizeSubject(String subject) {
         return notBlank(subject) ? subject.trim() : null;
     }
 
-    /** 概念自己的主题域；派生概念跟随它的基类。 */
+    private static boolean isBusinessClass(Resource resource) {
+        return !resource.isAnon()
+                && resource.hasProperty(RDF.type, OWL2.Class)
+                && !resource.hasProperty(RDF.type, VALUE_SET)
+                && !resource.hasProperty(OWL2.equivalentClass);
+    }
+
+    private static boolean hasUnassignedLeftovers(Model model) {
+        return !unassignedLeftovers(model).isEmpty();
+    }
+
+    private static void dropUnassignedLeftovers(Model model) {
+        for (Resource leftover : unassignedLeftovers(model)) {
+            dropInverse(model, leftover);
+            removeDeep(model, leftover);
+            model.removeAll(null, null, leftover);
+        }
+        for (Resource codeList : model.listSubjectsWithProperty(RDF.type, VALUE_SET).toList()) {
+            if (!model.listSubjectsWithProperty(CODE_LIST, codeList).toList().isEmpty()) {
+                continue;
+            }
+            for (Resource code : model.listSubjectsWithProperty(RDF.type, codeList).toList()) {
+                removeDeep(model, code);
+                model.removeAll(null, null, code);
+            }
+            removeDeep(model, codeList);
+            model.removeAll(null, null, codeList);
+        }
+    }
+
+    private static List<Resource> unassignedLeftovers(Model model) {
+        List<Resource> leftovers = new ArrayList<>();
+        model.listSubjectsWithProperty(RDF.type, OWL2.DatatypeProperty).forEachRemaining(attribute -> {
+            if (!ownedByBusinessClass(model, attribute.getPropertyResourceValue(RDFS.domain))) {
+                leftovers.add(attribute);
+            }
+        });
+        model.listSubjectsWithProperty(RDF.type, OWL2.ObjectProperty).forEachRemaining(relation -> {
+            Resource domain = relation.getPropertyResourceValue(RDFS.domain);
+            Resource range = relation.getPropertyResourceValue(RDFS.range);
+            if (!ownedByBusinessClass(model, domain) || !ownedByBusinessClass(model, range)) {
+                leftovers.add(relation);
+            }
+        });
+        model.listSubjectsWithProperty(OWL2.equivalentClass).forEachRemaining(defined -> {
+            if (defined.isAnon() || defined.hasProperty(RDF.type, VALUE_SET)) {
+                return;
+            }
+            Resource base = defined.getPropertyResourceValue(RDFS.subClassOf);
+            if (!ownedByBusinessClass(model, base)) {
+                leftovers.add(defined);
+            }
+        });
+        return leftovers;
+    }
+
+    private static boolean ownedByBusinessClass(Model model, Resource owner) {
+        return owner != null && model.contains(owner, RDF.type, OWL2.Class) && isBusinessClass(owner);
+    }
+
+    /** 概念自己的主题域；公理跟随它的基础类。 */
     private static String subjectOf(Resource concept) {
         if (concept.hasProperty(OWL2.equivalentClass)) {
             Resource base = concept.getPropertyResourceValue(RDFS.subClassOf);
@@ -426,27 +538,26 @@ public class OntologyRepository {
         ontologyMutated();
     }
 
-    public void saveDefinedConcept(DefinedConcept defined) {
-        requireName(defined.name(), "派生概念");
-        requireName(defined.base(), "派生概念的基类");
+    public void saveAxiom(Axiom defined) {
+        String entityIri = requireIri(defined.iri() != null ? defined.iri() : defined.name(), "公理");
+        String baseIri = requireIri(defined.base(), "公理的基础类");
         List<Condition> conditions = defined.conditions() == null ? List.of() : defined.conditions();
         store.write(model -> {
-            Resource baseConcept = ref(model, defined.base(), "基类");
+            Resource baseConcept = ref(model, baseIri, "基类");
             for (Condition condition : conditions) {
                 Resource attribute = model.getResource(resolveIri(String.valueOf(condition.attribute())));
                 Resource owner = attribute.getPropertyResourceValue(RDFS.domain);
                 if (owner != null && !Objects.equals(subjectOf(owner), subjectOf(baseConcept))) {
                     throw new IllegalArgumentException("条件属性 " + condition.attribute() + " 属于 " + localName(owner.getURI())
                             + "（" + subjectText(subjectOf(owner)) + "），基类 " + defined.base() + " 在"
-                            + subjectText(subjectOf(baseConcept)) + "；派生概念只能用同主题域的属性");
+                            + subjectText(subjectOf(baseConcept)) + "；公理只能用同主题域的属性");
                 }
             }
-            Resource r = replace(model, defined.name(), OWL2.Class);
+            Resource r = OntologyRdfIO.replaceIri(model, entityIri, OWL2.Class);
             describe(model, r, defined.labelZh(), defined.labelEn(), defined.aliases(), defined.comment());
-            Resource base = ref(model, defined.base(), "基类");
-            r.addProperty(RDFS.subClassOf, base);
+            r.addProperty(RDFS.subClassOf, baseConcept);
             List<RDFNode> members = new ArrayList<>();
-            members.add(base);
+            members.add(baseConcept);
             for (Condition condition : conditions) {
                 members.add(restriction(model, condition));
             }
@@ -465,7 +576,7 @@ public class OntologyRepository {
     }
 
 
-    /** 标记实体已审定（概念或派生概念）。 */
+    /** 标记实体已审定（概念或公理）。 */
     public void setCertified(String name, boolean certified) {
         requireName(name, "实体");
         store.write(model -> {
@@ -500,8 +611,8 @@ public class OntologyRepository {
         for (Relation relation : snapshot.relations() == null ? List.<Relation>of() : snapshot.relations()) {
             saveRelationByIri(relation);
         }
-        for (DefinedConcept defined : snapshot.definedConcepts() == null ? List.<DefinedConcept>of() : snapshot.definedConcepts()) {
-            saveDefinedConceptByIri(defined);
+        for (Axiom defined : snapshot.axioms() == null ? List.<Axiom>of() : snapshot.axioms()) {
+            saveAxiomByIri(defined);
         }
 
         ontologyMutated();
@@ -617,8 +728,8 @@ public class OntologyRepository {
         ontologyMutated();
     }
 
-    public void saveDefinedConceptByIri(DefinedConcept defined) {
-        String entityIri = requireIri(defined.iri() != null ? defined.iri() : defined.name(), "派生概念");
+    public void saveAxiomByIri(Axiom defined) {
+        String entityIri = requireIri(defined.iri() != null ? defined.iri() : defined.name(), "公理");
         List<Condition> conditions = defined.conditions() == null ? List.of() : defined.conditions();
         store.write(model -> {
             Resource baseConcept = ref(model, defined.base(), "基类");
@@ -700,6 +811,9 @@ public class OntologyRepository {
      * （label/comment/alias 向量必存，无 semantic-enable 开关）。
      */
     private void ontologyMutated() {
+        if (bulkDepth.get() > 0) {
+            return;
+        }
         OntologyEmbeddingIndex.clearMemoryCache();
         if (events != null) {
             events.publishEvent(new OntologyMutatedEvent());

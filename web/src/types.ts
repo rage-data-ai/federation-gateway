@@ -171,7 +171,7 @@ export type OntologyBundle = {
   attributes: OntologyEntity[]
   relations: OntologyEntity[]
   codes: OntologyEntity[]
-  definedConcepts: OntologyEntity[]
+  axioms: OntologyEntity[]
   [key: string]: unknown
 }
 
@@ -212,7 +212,7 @@ export type AskOntologyContext = {
   confidence?: number | string
   recovery?: boolean
   matches?: OntologyMatch[]
-  definedConcepts?: OntologyDefinedHit[]
+  axioms?: OntologyDefinedHit[]
   paths?: OntologyPath[]
   warnings?: string[]
   unresolved?: string[]
@@ -398,7 +398,7 @@ export type AskPromptPatch = {
 }
 
 export function emptyOntology(): OntologyBundle {
-  return { concepts: [], attributes: [], relations: [], codes: [], definedConcepts: [] }
+  return { concepts: [], attributes: [], relations: [], codes: [], axioms: [] }
 }
 
 export function errMessage(e: unknown, fallback = ''): string {

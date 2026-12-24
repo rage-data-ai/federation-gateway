@@ -9,7 +9,7 @@ import java.util.function.Function;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyVocabulary;
@@ -22,25 +22,25 @@ public final class OntologyIndex {
     public final Map<String, Concept> concepts;
     public final Map<String, Attribute> attributes;
     public final Map<String, Relation> relations;
-    public final Map<String, DefinedConcept> defined;
+    public final Map<String, Axiom> defined;
     public final Map<String, Code> codes;
 
     private final Map<String, List<Concept>> conceptsByName;
     private final Map<String, List<Attribute>> attributesByName;
     private final Map<String, List<Relation>> relationsByName;
-    private final Map<String, List<DefinedConcept>> definedByName;
+    private final Map<String, List<Axiom>> definedByName;
     private final Map<String, List<Code>> codesByName;
 
     public OntologyIndex(Snapshot snapshot) {
         concepts = byIri(snapshot.concepts(), Concept::iri);
         attributes = byIri(snapshot.attributes(), Attribute::iri);
         relations = byIri(snapshot.relations(), Relation::iri);
-        defined = byIri(snapshot.definedConcepts(), DefinedConcept::iri);
+        defined = byIri(snapshot.axioms(), Axiom::iri);
         codes = byIri(snapshot.codes(), Code::iri);
         conceptsByName = byName(snapshot.concepts(), Concept::name);
         attributesByName = byName(snapshot.attributes(), Attribute::name);
         relationsByName = byName(snapshot.relations(), Relation::name);
-        definedByName = byName(snapshot.definedConcepts(), DefinedConcept::name);
+        definedByName = byName(snapshot.axioms(), Axiom::name);
         codesByName = byName(snapshot.codes(), Code::name);
         putUniqueNames(concepts, conceptsByName);
         putUniqueNames(attributes, attributesByName);
@@ -156,7 +156,7 @@ public final class OntologyIndex {
         if (concept != null) {
             return concept.name();
         }
-        DefinedConcept d = defined.get(name);
+        Axiom d = defined.get(name);
         if (d == null) {
             d = defined.get(OntologyVocabulary.resolveIri(name));
         }
@@ -183,7 +183,7 @@ public final class OntologyIndex {
         if (relation != null) {
             return relation.labelZh();
         }
-        DefinedConcept definedConcept = defined.get(name);
+        Axiom definedConcept = defined.get(name);
         if (definedConcept == null) {
             definedConcept = unique(definedByName.get(name));
         }

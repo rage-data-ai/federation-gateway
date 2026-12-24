@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
-import com.cmcc.cmdevops.security.federation.ask.OntologyTools.DefinedView;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.EntityHit;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.JoinPath;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
@@ -237,13 +237,13 @@ public final class BusinessContextBuilder {
                 confidence *= 0.8;
             }
         }
-        List<DefinedView> definedViews = defined.stream()
+        List<AxiomView> definedViews = defined.stream()
                 .map(name -> OntologyEntityViews.definedView(index, index.defined.get(name)))
                 .sorted((a, b) -> Boolean.compare(b.certified(), a.certified()))
                 .toList();
-        for (DefinedView view : definedViews) {
+        for (AxiomView view : definedViews) {
             if (!view.certified()) {
-                warnings.add("派生概念 " + view.name() + " 尚未审定（certified=false），口径请人工确认");
+                warnings.add("公理 " + view.name() + " 尚未审定（certified=false），口径请人工确认");
             }
         }
         List<ConceptView> conceptViews = seeds.stream()
@@ -251,7 +251,7 @@ public final class BusinessContextBuilder {
                 .map(seed -> views.conceptView(index, seed))
                 .sorted((a, b) -> Boolean.compare(b.certified(), a.certified()))
                 .toList();
-        long certifiedHits = definedViews.stream().filter(DefinedView::certified).count()
+        long certifiedHits = definedViews.stream().filter(AxiomView::certified).count()
                 + conceptViews.stream().filter(ConceptView::certified).count();
         if (certifiedHits > 0 && OntologyTools.STATUS_OK.equals(status)) {
             confidence = Math.min(1.0, confidence + 0.05 * Math.min(3, certifiedHits));
@@ -456,7 +456,7 @@ public final class BusinessContextBuilder {
         snapshot.concepts().forEach(c -> addTerms(terms, c.name(), "concept", c.labelZh(), c.labelEn(), c.aliases(), c.comment()));
         snapshot.attributes().forEach(a -> addTerms(terms, a.name(), "attribute", a.labelZh(), a.labelEn(), a.aliases(), a.comment()));
         snapshot.relations().forEach(r -> addTerms(terms, r.name(), "relation", r.labelZh(), r.labelEn(), r.aliases(), r.comment()));
-        snapshot.definedConcepts().forEach(d -> addTerms(terms, d.name(), "defined", d.labelZh(), d.labelEn(), d.aliases(), d.comment()));
+        snapshot.axioms().forEach(d -> addTerms(terms, d.name(), "defined", d.labelZh(), d.labelEn(), d.aliases(), d.comment()));
         snapshot.codes().forEach(c -> addTerms(terms, c.name(), "code", c.labelZh(), c.labelEn(), c.aliases(), c.comment()));
         return terms;
     }

@@ -200,18 +200,26 @@ public final class OntologyEmbeddingIndex {
     }
 
     private static OntologyEmbeddingIndex materialize(List<Term> lexicon, TermEmbedder engine, String fingerprint) {
-        List<Entry> entries = new ArrayList<>();
+        List<Term> kept = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
         for (Term term : lexicon) {
             if (term.text() == null || term.text().isBlank()) {
                 continue;
             }
+            kept.add(term);
+            texts.add(term.text());
+        }
+        List<float[]> vectors = engine.embedAll(texts);
+        List<Entry> entries = new ArrayList<>();
+        for (int i = 0; i < kept.size(); i++) {
+            Term term = kept.get(i);
             entries.add(new Entry(
                     term.entity(),
                     term.kind(),
                     term.original(),
                     term.text(),
                     term.quality(),
-                    engine.embed(term.text())));
+                    vectors.get(i)));
         }
         return new OntologyEmbeddingIndex(fingerprint, engine.name(), entries);
     }

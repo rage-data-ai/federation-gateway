@@ -95,7 +95,7 @@ Milvus 为单机嵌入式 etcd + 本地存储（`docker/milvus/`），不另起 
 | GET/POST/PUT/DELETE | `/api/v1/ask/knowledge/**` | 共享知识正本；`POST .../search` 按问题召回已通过条目 |
 | GET/POST/PUT/DELETE | `/api/v1/ask/prompts/**` | 补充提示词（`global`≈Hermes `MEMORY.md`，`personal`≈`USER.md`）；`POST .../{id}/activate` 生效；`POST .../proposals` 从反馈生成草稿 |
 | GET/POST/PUT/DELETE | `/api/v1/ontology/**` | 本体读写、SPARQL（P1/P2/P3）、推理、健康检查与版本 |
-| PUT | `/api/v1/ontology/{name}/certified` | 审定概念/派生概念（问数优先） |
+| PUT | `/api/v1/ontology/{name}/certified` | 审定概念/公理（问数优先） |
 | GET/POST | `/api/v1/ontology/versions/**` | 本体快照与回滚 |
 
 请求体：

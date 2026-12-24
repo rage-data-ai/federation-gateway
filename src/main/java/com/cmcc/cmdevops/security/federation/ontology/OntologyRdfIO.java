@@ -46,7 +46,7 @@ import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Condition;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 
@@ -68,7 +68,7 @@ final class OntologyRdfIO {
 
     static Snapshot snapshotOf(Model model) {
         List<Concept> concepts = new ArrayList<>();
-        List<DefinedConcept> defined = new ArrayList<>();
+        List<Axiom> defined = new ArrayList<>();
         model.listSubjectsWithProperty(RDF.type, OWL2.Class).forEachRemaining(r -> {
             if (r.isAnon() || r.hasProperty(RDF.type, VALUE_SET)) {
                 return;
@@ -119,11 +119,11 @@ final class OntologyRdfIO {
         attributes.sort(Comparator.comparing(Attribute::name));
         relations.sort(Comparator.comparing(Relation::name));
         codes.sort(Comparator.comparing(Code::name));
-        defined.sort(Comparator.comparing(DefinedConcept::name));
+        defined.sort(Comparator.comparing(Axiom::name));
         return new Snapshot(concepts, attributes, relations, codes, defined);
     }
 
-    private static DefinedConcept readDefined(Model model, Resource r) {
+    private static Axiom readDefined(Model model, Resource r) {
         Resource intersection = r.getPropertyResourceValue(OWL2.equivalentClass);
         String base = null;
         List<Condition> conditions = new ArrayList<>();
@@ -140,7 +140,7 @@ final class OntologyRdfIO {
                 }
             }
         }
-        return new DefinedConcept(displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
+        return new Axiom(displayName(r.getURI()), label(r, "zh"), label(r, "en"), aliases(r), comment(r),
                 base, conditions, string(r, DEFINITION_TEXT), string(r, SQL_EXPRESSION), bool(r, CERTIFIED), r.getURI());
     }
 
@@ -265,7 +265,7 @@ final class OntologyRdfIO {
 
     /**
      * 概念删掉后，以它为 domain 的数据属性没有归属，一并删除。
-     * 派生概念的交集列表里直接引用这个概念，先删掉，避免推理时列表被拆断。
+     * 公理的交集列表里直接引用这个概念，先删掉，避免推理时列表被拆断。
      * 这些属性独占的码值集合及其码值也删除；仍被其他概念的属性引用时保留。
      */
     static void dropOwnedAttributes(Model model, Resource concept) {

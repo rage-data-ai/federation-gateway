@@ -272,7 +272,7 @@ const ENTITY_PATHS: Record<string, string> = {
   attribute: 'attributes',
   relation: 'relations',
   code: 'codes',
-  defined: 'defined'
+  defined: 'axioms'
 }
 
 export function saveEntity(kind: string, name: string, body: unknown) {
@@ -291,10 +291,20 @@ export function saveEntity(kind: string, name: string, body: unknown) {
 }
 
 export function renameSubject(from: string, to: string) {
-  return request<OntologyBundle>(`/api/v1/ontology/subjects/${encodeURIComponent(from)}`, {
+  const path = from
+    ? `/api/v1/ontology/subjects/${encodeURIComponent(from)}`
+    : '/api/v1/ontology/subjects'
+  return request<OntologyBundle>(path, {
     method: 'PUT',
     body: JSON.stringify({ name: to })
   })
+}
+
+export function deleteSubject(name: string) {
+  const path = name
+    ? `/api/v1/ontology/subjects/${encodeURIComponent(name)}`
+    : '/api/v1/ontology/subjects'
+  return request<OntologyBundle>(path, { method: 'DELETE' })
 }
 
 export function deleteEntity(name: string, iri?: string) {
@@ -304,18 +314,51 @@ export function deleteEntity(name: string, iri?: string) {
   return request<OntologyBundle>(`/api/v1/ontology/entities/${encodeURIComponent(name)}`, { method: 'DELETE' })
 }
 
-export function generateOntologyR2rml(body: unknown) {
-  return request<{ r2rml?: string; diff?: { items?: Array<Record<string, unknown>> }; dryRun?: boolean }>(
-    '/api/v1/ontology/r2rml/generate',
-    { method: 'POST', body: JSON.stringify(body) }
-  )
+export type OntologyR2rmlResult = {
+  r2rml?: string
+  diff?: { items?: Array<Record<string, unknown>> }
+  dryRun?: boolean
+  savedFile?: string
 }
 
-export function importOntologyR2rml(body: unknown) {
-  return request<{ r2rml?: string; diff?: { items?: Array<Record<string, unknown>> } }>('/api/v1/ontology/r2rml/import', {
+export type OntologyR2rmlFile = {
+  id: string
+  fileName: string
+  catalog?: string
+  schema?: string
+  bytes?: number
+  savedAt?: string
+}
+
+export function generateOntologyR2rml(body: unknown) {
+  return request<OntologyR2rmlResult>('/api/v1/ontology/r2rml/generate', {
     method: 'POST',
     body: JSON.stringify(body)
   })
+}
+
+export function importOntologyR2rml(body: unknown) {
+  return request<OntologyR2rmlResult>('/api/v1/ontology/r2rml/import', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
+}
+
+export function listOntologyR2rml() {
+  return request<OntologyR2rmlFile[]>('/api/v1/ontology/r2rml')
+}
+
+export async function getOntologyR2rml(id: string): Promise<string> {
+  const path = `/api/v1/ontology/r2rml/${encodeURIComponent(id)}`
+  const response = await fetch(path, {
+    credentials: 'include',
+    headers: headers()
+  })
+  notifyUnauthorized(path, response.status)
+  if (!response.ok) {
+    throw new Error(`下载 R2RML 失败 (${response.status})`)
+  }
+  return response.text()
 }
 
 export type OntologyVersionInfo = {
@@ -325,7 +368,7 @@ export type OntologyVersionInfo = {
   attributes?: number
   relations?: number
   codes?: number
-  definedConcepts?: number
+  axioms?: number
   note?: string
 }
 

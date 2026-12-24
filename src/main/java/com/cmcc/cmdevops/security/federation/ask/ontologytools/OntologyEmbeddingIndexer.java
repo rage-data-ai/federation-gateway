@@ -66,7 +66,13 @@ public class OntologyEmbeddingIndexer {
 
     @EventListener
     public void onOntologyMutated(OntologyMutatedEvent ignored) {
-        reindex();
+        Thread.startVirtualThread(() -> {
+            try {
+                reindex();
+            } catch (RuntimeException e) {
+                log.warn("本体术语向量后台重建失败: {}", e.toString());
+            }
+        });
     }
 
     /** 从当前 Snapshot 重建并持久化术语向量。未配嵌入 endpoint 时跳过（禁止哈希）。 */

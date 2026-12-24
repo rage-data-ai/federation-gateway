@@ -9,6 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +53,11 @@ public class OntologyTermIndex {
     private volatile boolean collectionReady;
     private volatile boolean milvusReady;
     private volatile String lastError;
+    private final ExecutorService rebuilds = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "ontology-terms-rebuild");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     @Autowired
     public OntologyTermIndex(
@@ -124,9 +131,6 @@ public class OntologyTermIndex {
         if (milvus == null && memory == null) {
             throw new IllegalStateException("Milvus 不可用，无法写入本体向量");
         }
-        if (milvus != null) {
-            ensureCollection();
-        }
     }
 
     private boolean memoryMode() {
@@ -152,9 +156,22 @@ public class OntologyTermIndex {
         }
     }
 
+    /** 生成本体和启动时先把写入结果交出去，向量重建放到后台，避免上万条术语把请求堵住。 */
+    public void rebuildAsync(Snapshot snapshot) {
+        rebuilds.execute(() -> {
+            try {
+                rebuild(snapshot);
+            } catch (RuntimeException e) {
+                lastError = e.toString();
+                log.error("ontology_terms 后台重建失败: {}", e.toString());
+            }
+        });
+    }
+
     public void rebuild(Snapshot snapshot) {
         requireReady();
         List<Term> lexicon = BusinessContextBuilder.lexicon(snapshot);
+        log.info("ontology_terms rebuild start terms={}", lexicon.size());
         OntologyIndex index = new OntologyIndex(snapshot);
         if (memoryMode()) {
             memory.clear();
@@ -167,10 +184,19 @@ public class OntologyTermIndex {
             collectionReady = false;
             ensureCollection();
         }
-        List<Map<String, Object>> rows = new ArrayList<>();
+        List<String> originals = new ArrayList<>(lexicon.size());
         for (Term term : lexicon) {
+            originals.add(term.original());
+        }
+        List<float[]> vectors = embedder.embedAll(originals);
+        if (vectors.size() != lexicon.size()) {
+            throw new IllegalStateException("嵌入条数与术语条数不一致");
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < lexicon.size(); i++) {
+            Term term = lexicon.get(i);
             String iri = iriOf(index, term);
-            float[] dense = embedder.embed(term.original());
+            float[] dense = vectors.get(i);
             String id = idOf(iri, term.source(), term.original());
             if (memoryMode()) {
                 memory.put(id, new MemoryRow(iri, term.original(), term.kind(), dense));
@@ -185,7 +211,12 @@ public class OntologyTermIndex {
             }
         }
         if (!memoryMode() && !rows.isEmpty()) {
-            post("/v2/vectordb/entities/upsert", Map.of("collectionName", COLLECTION, "data", rows));
+            int chunk = 256;
+            for (int start = 0; start < rows.size(); start += chunk) {
+                post("/v2/vectordb/entities/upsert", Map.of(
+                        "collectionName", COLLECTION,
+                        "data", rows.subList(start, Math.min(rows.size(), start + chunk))));
+            }
         }
         milvusReady = true;
         lastError = null;

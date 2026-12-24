@@ -156,6 +156,9 @@ onMounted(() => {
 })
 
 onActivated(() => {
+  loadCatalogs()
+  loadExamples()
+  loadMetadata()
   window.addEventListener('keydown', onHotkey)
   window.addEventListener('click', closeMenu)
 })

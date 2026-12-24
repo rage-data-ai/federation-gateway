@@ -109,6 +109,7 @@ public final class R2rmlTboxWriter {
                             tableConflict
                                     ? "同一张表已有 IRI 不同的类: " + sameTable.iri()
                                     : "同一完整 IRI 已存在: " + item.map.classIri()));
+                    accepted.add(item);
                     continue;
                 }
             }
@@ -119,8 +120,16 @@ public final class R2rmlTboxWriter {
         for (ResolvedMap item : accepted) {
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
             String classIri = item.map.classIri();
-            if (onConflict == OnConflict.OVERWRITE && sameTable != null) {
+            if (sameTable != null && (onConflict == OnConflict.OVERWRITE || onConflict == OnConflict.SKIP)) {
                 classIri = sameTable.iri();
+            } else if (onConflict == OnConflict.SKIP) {
+                Concept sameIri = existing.concepts().stream()
+                        .filter(concept -> item.map.classIri().equals(concept.iri()))
+                        .findFirst()
+                        .orElse(null);
+                if (sameIri != null) {
+                    classIri = sameIri.iri();
+                }
             }
             effectiveClass.put(item.map.id(), classIri);
         }
@@ -130,11 +139,15 @@ public final class R2rmlTboxWriter {
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
             boolean overwriteManual = onConflict == OnConflict.OVERWRITE && sameTable != null
                     && item.map.classIris().stream().noneMatch(sameTable.iri()::equals);
-            writeClass(model, classIri, item, overwriteManual ? sameTable : null);
-            if (overwriteManual) {
-                diff.add(R2rmlDiff.Item.overwritten(item.table, classIri));
-            } else {
-                diff.add(R2rmlDiff.Item.added(item.table, classIri));
+            boolean skipExisting = onConflict == OnConflict.SKIP && (sameTable != null
+                    || existing.concepts().stream().anyMatch(concept -> classIri.equals(concept.iri())));
+            if (!skipExisting) {
+                writeClass(model, classIri, item, overwriteManual ? sameTable : null);
+                if (overwriteManual) {
+                    diff.add(R2rmlDiff.Item.overwritten(item.table, classIri));
+                } else {
+                    diff.add(R2rmlDiff.Item.added(item.table, classIri));
+                }
             }
             for (String extraClass : item.map.classIris()) {
                 if (extraClass.equals(item.map.classIri()) || extraClass.equals(classIri)) {
@@ -199,6 +212,13 @@ public final class R2rmlTboxWriter {
                 propertyIri = R2rmlIri.datatypePropertyIri(baseIri, parts[0], parts[1], parts[2], property.column());
             }
         }
+        String skipPropertyIri = propertyIri;
+        if (onConflict == OnConflict.SKIP && existing.attributes().stream()
+                .anyMatch(attribute -> skipPropertyIri.equals(attribute.iri())
+                        || (classIri.equals(attribute.domain()) && property.column() != null
+                                && property.column().equals(attribute.column())))) {
+            return;
+        }
         Resource resource = model.getResource(propertyIri);
         resource.addProperty(RDF.type, OWL2.DatatypeProperty);
         resource.removeAll(RDFS.domain);
@@ -260,6 +280,13 @@ public final class R2rmlTboxWriter {
                     propertyIri = R2rmlIri.objectPropertyIri(baseIri, parts[0], parts[1], parts[2], cols);
                 }
             }
+        }
+        String skipPropertyIri = propertyIri;
+        if (onConflict == OnConflict.SKIP && existing.relations().stream()
+                .anyMatch(relation -> skipPropertyIri.equals(relation.iri())
+                        || (classIri.equals(relation.domain()) && joinFrom != null && joinFrom.equals(relation.joinFrom())
+                                && joinTo != null && joinTo.equals(relation.joinTo())))) {
+            return;
         }
         Resource resource = model.getResource(propertyIri);
         resource.addProperty(RDF.type, OWL2.ObjectProperty);
