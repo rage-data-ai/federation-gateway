@@ -25,6 +25,7 @@ import com.cmcc.cmdevops.security.federation.model.QueryResponse;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyQueryService;
 import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlGuard;
 import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlTemplates;
+import com.cmcc.cmdevops.security.federation.security.GatewayUser;
 import com.cmcc.cmdevops.security.federation.service.QueryService;
 import tools.jackson.databind.ObjectMapper;
 
@@ -36,6 +37,7 @@ import io.agentscope.core.tool.ToolParam;
  */
 public class AskAgentTools {
 
+    private final GatewayUser user = GatewayUser.current();
     private final OntologyTools ontologyTools;
     private final OntologyEntityViews views;
     private final OntologyQueryService queryService;
@@ -245,8 +247,8 @@ public class AskAgentTools {
         return outputs;
     }
 
-    public List<String> listConceptLabels(int limit) {
-        return ontologyTools.listConcepts().stream().map(c -> c.labelZh()).limit(Math.max(0, limit)).toList();
+    public List<OntologyTools.ConceptSummary> listConcepts() {
+        return ontologyTools.listConcepts();
     }
 
     @Tool(name = "build_sql_scope", description = "根据本体上下文与已解析的 conceptTables 导出允许查询的物理表和大表时间列", readOnly = true)
@@ -384,21 +386,21 @@ public class AskAgentTools {
         }
         SqlGuard.Scope scope = activeScope.get() == null ? SqlScopeBuilder.from(ctx) : activeScope.get();
         if (scope.tables().isEmpty()) {
-            listener.get().emit(
-                    "clarify",
-                    Map.of(
-                            "message",
-                            "命中概念没有表映射，无法执行 SQL",
-                            "candidates",
-                            ctx.concepts().stream().map(c -> c.name()).toList()));
             return "无表映射，禁止执行 SQL";
         }
+        GatewayUser previous = GatewayUser.current();
         try {
+            // AgentScope 可在线程池中执行工具；按问数发起人的身份执行查询。
+            GatewayUser.set(user);
             String normalized = SqlGuard.inspect(sql, scope);
             QueryRequest request = new QueryRequest();
             request.setSql(normalized);
             QueryResponse response = sqlService.execute(request);
             lastSql.set(response);
+            if (!response.success()) {
+                listener.get().emit("sql", Map.of("sql", normalized, "status", "failed", "error", "查询执行失败"));
+                return "查询执行失败，请检查 SQL";
+            }
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("sql", normalized);
             event.put("engine", response.engine());
@@ -417,6 +419,8 @@ public class AskAgentTools {
             String message = e.getMessage() == null ? "failed" : e.getMessage();
             listener.get().emit("sql", Map.of("sql", sql == null ? "" : sql, "error", message, "status", "rejected"));
             return "SQL 失败：" + message;
+        } finally {
+            GatewayUser.set(previous);
         }
     }
 

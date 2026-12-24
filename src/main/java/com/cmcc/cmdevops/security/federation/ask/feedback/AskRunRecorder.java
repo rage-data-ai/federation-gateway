@@ -73,10 +73,9 @@ public final class AskRunRecorder implements AskListener {
         delegate.emit(event, data);
     }
 
-    /** 问数中途抛出异常时调用。 */
-    public void failed(RuntimeException e) {
-        status = AskRun.ERROR;
-        error = e.getMessage() == null ? e.toString() : e.getMessage();
+    /** 终态先记录，待运行落库后由调用方发送。 */
+    public void recordTerminal(String event, Map<String, Object> payload) {
+        capture(event, payload);
     }
 
     public AskRun toRun(long now) {
@@ -154,6 +153,7 @@ public final class AskRunRecorder implements AskListener {
                     answer = text(textAnswer);
                     sql = text(payload.get("sql"));
                     copy(payload, "caliber");
+                    copy(payload, "partial");
                     copy(payload, "steps");
                     copy(payload, "columns");
                     copy(payload, "rowCount");
