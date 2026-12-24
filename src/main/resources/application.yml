@@ -72,11 +72,12 @@ federation:
   quota:
     max-requests-per-minute: ${FEDERATION_QUOTA_PER_MINUTE:120}
   llm:
-    # AgentScope 问数默认 DashScope：protocol=dashscope，model 如 qwen-plus
-    protocol: ${LLM_PROTOCOL:dashscope}
-    base-url: ${LLM_BASE_URL:}
-    api-key: ${LLM_API_KEY:${DASHSCOPE_API_KEY:}}
-    model: ${LLM_MODEL:qwen-plus}
+    # 默认 DashScope + qwen-plus。火山方舟走 OpenAI 兼容：OPENAI_API_KEY，
+    # 地址默认 https://ark.cn-beijing.volces.com/api/v3，模型须用 Model ID。
+    protocol: ${LLM_PROTOCOL:}
+    base-url: ${LLM_BASE_URL:${OPENAI_BASE_URL:}}
+    api-key: ${LLM_API_KEY:${OPENAI_API_KEY:${ARK_API_KEY:${DASHSCOPE_API_KEY:}}}}
+    model: ${LLM_MODEL:${OPENAI_MODEL:}}
   ask:
     min-confidence: 0.5
     max-path-depth: 4
@@ -87,9 +88,9 @@ federation:
     max-concurrent: ${FEDERATION_ASK_MAX_CONCURRENT:32}
     few-shot-top-k: 3
     # OpenAI 兼容 embeddings（NIM / 智谱等）。知识库默认接 Milvus，此项必填；仅单测无内存索引时可留空。
-    embed-endpoint: ${FEDERATION_ASK_EMBED_ENDPOINT:}
-    embed-api-key: ${FEDERATION_ASK_EMBED_API_KEY:}
-    embed-model: ${FEDERATION_ASK_EMBED_MODEL:}
+    embed-endpoint: ${FEDERATION_ASK_EMBED_ENDPOINT:${OPENAI_EMBEDDING_BASE_URL:}}
+    embed-api-key: ${FEDERATION_ASK_EMBED_API_KEY:${OPENAI_EMBEDDING_API_KEY:}}
+    embed-model: ${FEDERATION_ASK_EMBED_MODEL:${OPENAI_EMBEDDING_MODEL:}}
     embed-cache-dir: ${FEDERATION_ASK_EMBED_CACHE_DIR:}
     # file | jdbc | both（默认 both：联邦库优先 + 落盘双写）
     embed-store: ${FEDERATION_ASK_EMBED_STORE:both}

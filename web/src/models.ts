@@ -81,6 +81,12 @@ export const AGENT_MODELS: AgentModel[] = [
     label: 'DeepSeek Chat',
     protocol: 'openai',
     baseUrl: 'https://api.deepseek.com/v1'
+  },
+  {
+    id: 'deepseek-v4-flash-ga-260731',
+    label: '火山方舟 DeepSeek V4 Flash',
+    protocol: 'openai',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
   }
 ]
 

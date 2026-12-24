@@ -5,6 +5,7 @@ import java.util.Locale;
 import org.springframework.stereotype.Component;
 
 import com.cmcc.cmdevops.security.federation.config.FederationProperties;
+import com.cmcc.cmdevops.security.federation.llm.ArkLlmDefaults;
 import com.cmcc.cmdevops.security.federation.llm.LlmClient;
 import com.cmcc.cmdevops.security.federation.llm.LlmSettingsStore;
 
@@ -55,10 +56,12 @@ public class AgentScopeModelFactory {
 
     private void syncFromStore() {
         if (settingsStore == null) {
+            ArkLlmDefaults.apply(config);
             return;
         }
         LlmClient.Settings saved = settingsStore.read();
         if (saved == null) {
+            ArkLlmDefaults.apply(config);
             return;
         }
         if (saved.apiKey() != null && !saved.apiKey().isBlank()) {

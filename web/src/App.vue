@@ -113,6 +113,12 @@ const EMBED_PRESETS = [
     label: 'OpenAI text-embedding-3-small',
     endpoint: 'https://api.openai.com/v1/embeddings',
     model: 'text-embedding-3-small'
+  },
+  {
+    id: 'ark-embedding',
+    label: '火山方舟嵌入',
+    endpoint: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-embedding-vision'
   }
 ] as const
 provide('openLlmSettings', openLlm)
@@ -707,7 +713,7 @@ function cycleTheme() {
             list="llm-model-presets"
             required
             autocomplete="off"
-            placeholder="例如 gpt-4.1、claude-sonnet-4-5、grok-4.7、本地模型名"
+            placeholder="例如 gpt-4.1、火山方舟 Model ID、本地模型名"
           />
           <datalist id="llm-model-presets">
             <option v-for="item in AGENT_MODELS" :key="item.id" :value="item.id">{{ item.label }}</option>
@@ -738,14 +744,14 @@ function cycleTheme() {
           <input
             v-model="llmForm.baseUrl"
             required
-            placeholder="OpenAI: …/v1；Anthropic: …/anthropic 或 …/v1（会请求 /v1/messages）"
+            placeholder="OpenAI: …/v1；火山方舟: …/api/v3；Anthropic: …/anthropic 或 …/v1"
           />
         </label>
         <label>
           API Key
           <input v-model="llmForm.apiKey" type="password" :placeholder="llm?.apiKeySet ? '已保存，留空则不修改' : '供应商发放的密钥；本地服务可留空后保存再测'" />
         </label>
-        <p class="hint">模型名、协议、地址均可手写；快捷填入只帮你带出常见组合。保存在 MySQL federal.fed_llm，立即生效。密钥不会回传到页面。</p>
+        <p class="hint">模型名、协议、地址均可手写；快捷填入只帮你带出常见组合。火山方舟选 OpenAI 兼容，地址填 https://ark.cn-beijing.volces.com/api/v3，模型名用 Model ID。保存在 MySQL federal.fed_llm，立即生效。密钥不会回传到页面。</p>
         <p v-if="llmMessage" class="ok">{{ llmMessage }}</p>
         <p v-if="llmError" class="err">{{ llmError }}</p>
         <div class="actions">

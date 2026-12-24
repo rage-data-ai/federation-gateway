@@ -456,8 +456,8 @@ public class FederationProperties {
     }
 
     public static class Llm {
-        /** dashscope（默认问数）/ openai / anthropic；均由 AgentScope 客户端实现 */
-        private String protocol = "dashscope";
+        /** dashscope（默认问数）/ openai / anthropic；均由 AgentScope 客户端实现。空值由启动默认值补齐。 */
+        private String protocol = "";
         private String baseUrl = "";
         private String apiKey = "";
         private String model = "";
