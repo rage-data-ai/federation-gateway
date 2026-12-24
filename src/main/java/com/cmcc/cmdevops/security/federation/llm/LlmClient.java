@@ -67,6 +67,7 @@ public class LlmClient {
 
     @PostConstruct
     public void init() {
+        ArkLlmDefaults.apply(config);
         if (settingsStore == null) {
             return;
         }
@@ -253,7 +254,7 @@ public class LlmClient {
             case "openai" -> OpenAIChatModel.builder()
                     .apiKey(config.getApiKey())
                     .modelName(config.getModel())
-                    .baseUrl(config.getBaseUrl())
+                    .baseUrl(ArkLlmDefaults.openAiBaseUrl(config.getBaseUrl()))
                     .stream(false)
                     .generateOptions(options)
                     .build();

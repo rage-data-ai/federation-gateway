@@ -13,6 +13,7 @@ import com.cmcc.cmdevops.security.federation.ask.knowledge.KnowledgeVectorIndex;
 import com.cmcc.cmdevops.security.federation.ask.ontologytools.HttpTermEmbedder;
 import com.cmcc.cmdevops.security.federation.ask.ontologytools.TermEmbedder;
 import com.cmcc.cmdevops.security.federation.config.FederationProperties;
+import com.cmcc.cmdevops.security.federation.llm.ArkLlmDefaults;
 
 import jakarta.annotation.PostConstruct;
 
@@ -185,10 +186,29 @@ public class AskEmbedSettings {
 
     private Settings fromEnv() {
         FederationProperties.Ask ask = properties.getAsk();
-        return new Settings(
-                nullToEmpty(ask.getEmbedEndpoint()),
-                nullToEmpty(ask.getEmbedApiKey()),
-                nullToEmpty(ask.getEmbedModel()));
+        String endpoint = nullToEmpty(ask.getEmbedEndpoint());
+        String apiKey = nullToEmpty(ask.getEmbedApiKey());
+        String model = nullToEmpty(ask.getEmbedModel());
+        if (model.isEmpty()) {
+            return new Settings(endpoint, apiKey, model);
+        }
+        FederationProperties.Llm llm = properties.getLlm();
+        if (endpoint.isEmpty()) {
+            String chatBase = ArkLlmDefaults.openAiBaseUrl(llm.getBaseUrl());
+            if (ArkLlmDefaults.looksLikeArk(chatBase)) {
+                endpoint = chatBase;
+            } else if (!nullToEmpty(System.getenv("OPENAI_EMBEDDING_BASE_URL")).isEmpty()) {
+                endpoint = ArkLlmDefaults.openAiBaseUrl(System.getenv("OPENAI_EMBEDDING_BASE_URL"));
+            } else if (!nullToEmpty(System.getenv("OPENAI_BASE_URL")).isEmpty()) {
+                endpoint = ArkLlmDefaults.openAiBaseUrl(System.getenv("OPENAI_BASE_URL"));
+            } else if ("openai".equalsIgnoreCase(llm.getProtocol()) && !nullToEmpty(llm.getApiKey()).isEmpty()) {
+                endpoint = chatBase.isEmpty() ? ArkLlmDefaults.BASE_URL : chatBase;
+            }
+        }
+        if (apiKey.isEmpty()) {
+            apiKey = nullToEmpty(llm.getApiKey());
+        }
+        return new Settings(endpoint, apiKey, model);
     }
 
     private static Settings overlay(Settings base, Settings patch) {

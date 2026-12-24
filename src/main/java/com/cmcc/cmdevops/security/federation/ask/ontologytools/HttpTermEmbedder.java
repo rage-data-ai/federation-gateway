@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,9 +59,9 @@ public final class HttpTermEmbedder implements TermEmbedder {
             TermEmbedder fallback,
             ObjectMapper json,
             HttpClient http) {
-        this.endpoint = normalize(endpoint);
-        this.apiKey = apiKey == null ? "" : apiKey;
         this.model = model == null || model.isBlank() ? "text-embedding-3-small" : model;
+        this.endpoint = normalize(endpoint, this.model);
+        this.apiKey = apiKey == null ? "" : apiKey;
         this.fallback = fallback;
         this.json = json;
         this.http = http;
@@ -116,24 +117,16 @@ public final class HttpTermEmbedder implements TermEmbedder {
     }
 
     private List<float[]> requestBatch(List<String> texts) throws IOException, InterruptedException {
+        if (multimodal()) {
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                vectors.add(requestMultimodal(text));
+            }
+            return vectors;
+        }
         Object input = texts.size() == 1 ? texts.get(0) : texts;
         Map<String, Object> body = Map.of("model", model, "input", input);
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(texts.size() == 1 ? 20 : 60))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
-        if (!apiKey.isBlank()) {
-            builder.header("Authorization", "Bearer " + apiKey);
-        }
-        int timeoutSeconds = texts.size() == 1 ? 20 : 60;
-        HttpResponse<String> response;
-        try {
-            response = http.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString())
-                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                    .join();
-        } catch (CompletionException e) {
-            throw new IOException("embeddings 请求超时或失败: " + e.getCause(), e);
-        }
+        HttpResponse<String> response = post(endpoint, body, texts.size() == 1 ? 20 : 60);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IOException("embeddings HTTP " + response.statusCode() + ": " + abbreviate(response.body()));
         }
@@ -161,6 +154,63 @@ public final class HttpTermEmbedder implements TermEmbedder {
         return vectors;
     }
 
+    /**
+     * 方舟 {@code doubao-embedding-vision-*} 不能走 OpenAI {@code /embeddings}，
+     * 文本检索用查询指令，响应在 {@code data.embedding}。
+     */
+    private float[] requestMultimodal(String text) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("encoding_format", "float");
+        body.put(
+                "instructions",
+                "Target_modality: text.\nInstruction:为这个句子生成表示以用于检索相关文章\nQuery:");
+        body.put("input", List.of(Map.of("type", "text", "text", text == null ? "" : text)));
+        IOException last = null;
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            HttpResponse<String> response = post(endpoint, body, 30);
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                JsonNode embedding = json.readTree(response.body()).path("data").path("embedding");
+                return readVector(embedding);
+            }
+            last = new IOException("embeddings HTTP " + response.statusCode() + ": " + abbreviate(response.body()));
+            if (!retryable(response.statusCode(), response.body()) || attempt == 4) {
+                break;
+            }
+            Thread.sleep(400L * attempt);
+        }
+        throw last == null ? new IOException("方舟多模态嵌入失败") : last;
+    }
+
+    private HttpResponse<String> post(String url, Map<String, Object> body, int timeoutSeconds)
+            throws IOException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        if (!apiKey.isBlank()) {
+            builder.header("Authorization", "Bearer " + apiKey);
+        }
+        try {
+            return http.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString())
+                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                    .join();
+        } catch (CompletionException e) {
+            throw new IOException("embeddings 请求超时或失败: " + e.getCause(), e);
+        }
+    }
+
+    private boolean multimodal() {
+        return endpoint.toLowerCase(Locale.ROOT).endsWith("/embeddings/multimodal");
+    }
+
+    private static boolean retryable(int status, String body) {
+        if (status == 429 || status >= 500) {
+            return true;
+        }
+        return status == 404 && body != null && body.contains("ModelNotOpen");
+    }
+
     private static float[] readVector(JsonNode embedding) throws IOException {
         if (!embedding.isArray() || embedding.isEmpty()) {
             throw new IOException("embeddings response missing embedding[]");
@@ -176,16 +226,32 @@ public final class HttpTermEmbedder implements TermEmbedder {
         return l2Normalize(vector);
     }
 
-    private static String normalize(String endpoint) {
+    static String normalize(String endpoint, String model) {
         String base = endpoint == null ? "" : endpoint.trim();
-        if (base.endsWith("/")) {
+        while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
         String lower = base.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("/embeddings")) {
+        boolean vision = model != null && model.toLowerCase(Locale.ROOT).contains("embedding-vision");
+        if (vision) {
+            if (lower.endsWith("/embeddings/multimodal")) {
+                return base;
+            }
+            if (lower.endsWith("/embeddings")) {
+                return base + "/multimodal";
+            }
+            return embeddingsRoot(base) + "/multimodal";
+        }
+        if (lower.endsWith("/embeddings") || lower.endsWith("/embeddings/multimodal")) {
             return base;
         }
-        if (lower.endsWith("/v1")) {
+        return embeddingsRoot(base);
+    }
+
+    /** {@code /v1}、方舟 {@code /api/v3} 后面直接接 {@code /embeddings}。 */
+    private static String embeddingsRoot(String base) {
+        String lower = base.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/v1") || lower.endsWith("/api/v3") || lower.endsWith("/v3")) {
             return base + "/embeddings";
         }
         return base + "/v1/embeddings";

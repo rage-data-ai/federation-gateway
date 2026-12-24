@@ -71,7 +71,7 @@ docker compose -f docker-compose.deps.yml --profile milvus up -d   # 可选
 
 Milvus 为单机嵌入式 etcd + 本地存储，不另起 etcd/minio。
 
-问数与控制台模型客户端均走 **AgentScope**（`dashscope` / `openai` 兼容 / `anthropic` 兼容扩展模块）。默认协议 `dashscope` + `qwen-plus`。仓库不再依赖 LangChain4j；CI 不依赖真实 Key。
+问数与控制台模型客户端均走 **AgentScope**（`dashscope` / `openai` 兼容 / `anthropic` 兼容扩展模块）。默认协议 `dashscope` + `qwen-plus`。火山方舟按 OpenAI 兼容接入：`OPENAI_API_KEY`（也可写 `LLM_API_KEY` 且 `LLM_PROTOCOL=openai`），地址 `https://ark.cn-beijing.volces.com/api/v3`，模型名用 Model ID。`doubao-embedding-vision-*` 走 `/embeddings/multimodal`。仓库不再依赖 LangChain4j；CI 不依赖真实 Key。
 
 ## 接口
 
@@ -174,7 +174,7 @@ SQL 以 `EXPLAIN` 开头时，前缀会原样下发给引擎。`/explain` 只返
 | `FEDERATION_DEMO_TOKEN` | demo 用户令牌（脚本用） |
 | `FEDERATION_ADMIN_USER` / `PASSWORD` | 可选：启动时创建本地管理员（也可在控制台首次配置） |
 | `FEDERATION_SESSION_TTL_HOURS` | 本地账号会话有效期（小时，默认 24） |
-| `LLM_*` | 大模型初始值（也可在控制台写入 `fed_llm`） |
+| `LLM_*` / `OPENAI_*` | 大模型初始值（也可在控制台写入 `fed_llm`）。方舟密钥可放 `OPENAI_API_KEY` 或 `ARK_API_KEY` |
 | `MILVUS_URI` | 默认 `http://127.0.0.1:19530`；知识库与 SQL `vector_search` 走 Milvus。设空可关（仅单测） |
 | `FEDERATION_ASK_EMBED_ENDPOINT` | 知识/术语嵌入（OpenAI 兼容）；未配置禁止本地哈希；HTTP 失败亦不回退哈希 |
 
