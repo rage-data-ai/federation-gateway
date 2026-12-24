@@ -1,8 +1,8 @@
 # 跨源联邦查询网关
 
-按《跨源联邦查询应用技术选型 v2》的推荐方案实现：**Java 自研轻量网关 + Trino 联邦主引擎**。
+**Java 自研轻量网关 + Trino 联邦主引擎**。
 
-问数编排为 **Spring AI Alibaba StateGraph** 上的 Dify 风格 DAG：每个块声明输入/输出参数，下游只引用上游出参。DataInsight 块内仍用 AgentScope 调只读 SQL。本体见 [`docs/ontology.md`](docs/ontology.md)，问数见 [`docs/ask.md`](docs/ask.md)，文档目录见 [`docs/README.md`](docs/README.md)。
+问数编排为 **Spring AI Alibaba StateGraph** 上的 Dify 风格 DAG：每个块声明输入/输出参数，下游只引用上游出参。DataInsight 块内仍用 AgentScope 调只读 SQL。
 
 网关负责鉴权、审计、配额、结果缓存、SQL 解析改写和智能路由；跨源 JOIN 交给 Trino。控制台提供本体管理与智能问数，并支持评价、补充提示词与建议。
 
@@ -23,7 +23,7 @@ HTTP /api/v1/query  ·  /api/v1/ask (SSE)
          MySQL/PG/CK            mysql / postgresql / clickhouse / …
 ```
 
-文档目录见 [`docs/README.md`](docs/README.md)。本地账号见 [`docs/auth.md`](docs/auth.md)；OIDC/JWT 见 [`docs/oidc.md`](docs/oidc.md)；嵌入 ADR 见 [`docs/adr/0001-term-embedding.md`](docs/adr/0001-term-embedding.md)；发版见 [`docs/RELEASING.md`](docs/RELEASING.md)。`mvn verify` 会生成 CycloneDX SBOM（`target/bom.json`）。前端另跑 `npm run test:e2e`（Playwright 冒烟/视觉基线 + axe）。
+`mvn verify` 会生成 CycloneDX SBOM（`target/bom.json`）。前端另跑 `npm run test:e2e`（Playwright 冒烟/视觉基线 + axe）。
 
 ## 快速开始
 
@@ -109,14 +109,14 @@ Milvus 为单机嵌入式 etcd + 本地存储（`docker/milvus/`），不另起 
 }
 ```
 
-`engine` 可强制指定 `trino` / `direct` / `spark`。鉴权始终开启：控制台走本地账号登录 / 注册（见 [`docs/auth.md`](docs/auth.md)），脚本带 `Authorization: Bearer <token>`：
+`engine` 可强制指定 `trino` / `direct`。鉴权始终开启：控制台走本地账号登录 / 注册，脚本带 `Authorization: Bearer <token>`：
 
 | 用户 | 默认令牌环境变量 | 角色 |
 |------|------------------|------|
 | `demo` | `FEDERATION_DEMO_TOKEN` | `QUERY,ADMIN` |
 | `reader` | `FEDERATION_READER_TOKEN` | `QUERY`（只读查询/问数） |
 
-首次使用在控制台配置管理员，或用 `FEDERATION_ADMIN_USER` / `FEDERATION_ADMIN_PASSWORD` 在启动时创建；会话有效期 `FEDERATION_SESSION_TTL_HOURS`（默认 24）。写入数据源、元数据、本体、模型配置需要 `ADMIN`。可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 导出 tracing。多实例吊销可配 `FEDERATION_SECURITY_REVOCATION_REDIS_URI`（或 `federation.security.revocation-redis-uri`）。问数术语嵌入可配 `FEDERATION_ASK_EMBED_ENDPOINT` / `FEDERATION_ASK_EMBED_API_KEY` / `FEDERATION_ASK_EMBED_MODEL`（OpenAI 兼容，含 NVIDIA NIM）；未配置时不做语义嵌入（禁止本地哈希）。术语向量默认 `FEDERATION_ASK_EMBED_STORE=both`（联邦库 + 落盘）。可选 pgvector：`FEDERATION_ASK_PGVECTOR_URL`、`FEDERATION_ASK_PGVECTOR_INDEX`（`hnsw`/`ivfflat`/`none`）。API 文档：`/swagger-ui.html`、`/v3/api-docs`。嵌入策略见 [`docs/adr/0001-term-embedding.md`](docs/adr/0001-term-embedding.md)；人工 AT 清单见 [`docs/a11y-checklist.md`](docs/a11y-checklist.md)。
+首次使用在控制台配置管理员，或用 `FEDERATION_ADMIN_USER` / `FEDERATION_ADMIN_PASSWORD` 在启动时创建；会话有效期 `FEDERATION_SESSION_TTL_HOURS`（默认 24）。写入数据源、元数据、本体、模型配置需要 `ADMIN`。可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 导出 tracing。多实例吊销可配 `FEDERATION_SECURITY_REVOCATION_REDIS_URI`（或 `federation.security.revocation-redis-uri`）。问数术语嵌入可配 `FEDERATION_ASK_EMBED_ENDPOINT` / `FEDERATION_ASK_EMBED_API_KEY` / `FEDERATION_ASK_EMBED_MODEL`（OpenAI 兼容，含 NVIDIA NIM）；未配置时不做语义嵌入（禁止本地哈希）。术语向量默认 `FEDERATION_ASK_EMBED_STORE=both`（联邦库 + 落盘）。可选 pgvector：`FEDERATION_ASK_PGVECTOR_URL`、`FEDERATION_ASK_PGVECTOR_INDEX`（`hnsw`/`ivfflat`/`none`）。API 文档：`/swagger-ui.html`、`/v3/api-docs`。
 
 ## 示例
 
@@ -156,7 +156,7 @@ curl -s localhost:18080/api/v1/explain \
 
 ## 路由规则
 
-1. 用户指定 `engine`：按提示走（`spark` 返回 501）。
+1. 用户指定 `engine`：按提示走（`trino` / `direct`）。
 2. `SHOW CATALOGS`：网关本地列出已注册数据源。
 3. 只涉及一个 `DIRECT` 且可 JDBC 直连的 catalog（mysql / postgresql / clickhouse / doris）：剥掉 catalog 前缀后直连。
 4. 多 catalog，或 Iceberg / Hive / ES / Mongo / Redis / Kafka / Paimon / Lance：交给 Trino。
@@ -178,9 +178,8 @@ SQL 以 `EXPLAIN` 开头时，前缀会原样下发给引擎。`/explain` 只返
 | `MILVUS_URI` | 默认 `http://127.0.0.1:19530`；知识库与 SQL `vector_search` 走 Milvus。设空可关（仅单测） |
 | `FEDERATION_ASK_EMBED_ENDPOINT` | 知识/术语嵌入（OpenAI 兼容）；未配置禁止本地哈希；HTTP 失败亦不回退哈希 |
 
-- Trino：远程部署见 `docker/trino/trinok8s.yaml`；catalog 权威在 MySQL（`fed_catalog`），网关 `CREATE/DROP CATALOG` 同步。详见 `docker/trino/README.md`。
+- Trino：远程部署见 `docker/trino/trinok8s.yaml`；catalog 权威在 MySQL（`fed_catalog`），网关 `CREATE/DROP CATALOG` 同步。
 - Doris 走 MySQL 协议直连（默认端口 `9030`）。
-- Spark 路由已识别，PoC 未接执行器，调用返回 501。
 
 ## 开发
 
@@ -195,4 +194,4 @@ CI：`.github/workflows/ci.yml`（ubuntu-24.04；后端 `verify` + 前端 lint/t
 
 ## 文档中尚未纳入默认 Compose 的部分
 
-Hive Metastore、Iceberg REST、Doris、Milvus、Kafka、ES、Flink、Spark 可按选型文档继续加。网关侧 catalog 和改写入口已经留好。
+Hive Metastore、Iceberg REST、Doris、Milvus、Kafka、ES 等可按需接入。网关侧 catalog 和改写入口已经留好。

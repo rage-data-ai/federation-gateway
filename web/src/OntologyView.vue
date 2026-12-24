@@ -804,7 +804,7 @@ function ensureConditions() {
           v-else-if="panel === 'overview'"
           class="primary"
           type="button"
-          title="请按类/属性/关系/公理建模；说明见 docs/ontology.md"
+          title="请按类/属性/关系/公理建模"
           @click="createKind(panelKind || 'concept')"
         >
           新建类
@@ -850,7 +850,7 @@ function ensureConditions() {
           ? '没有匹配的实体'
           : subjects.length
             ? '这个主题域还是空的，请新建类/属性/关系/公理'
-            : '本体还是空的，请在「类」中新建，或查看 docs/ontology.md'
+            : '本体还是空的，请在「类」中新建'
       }}</p>
       <div class="tree">
         <div
@@ -928,7 +928,7 @@ function ensureConditions() {
             <span>子类、等价限制、属性特性等；问数检索改为嵌入对齐 label/comment。</span>
           </li>
         </ol>
-        <p class="hint">按类、属性、关系、公理建模。说明见 docs/ontology.md。</p>
+        <p class="hint">按类、属性、关系、公理建模。</p>
         <button class="primary" type="button" @click="createKind('concept')">新建类</button>
       </div>
       <div v-if="fresh.length" class="draft-note">
