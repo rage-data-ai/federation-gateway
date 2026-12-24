@@ -36,7 +36,7 @@ export FEDERAL_DB_URL='jdbc:mysql://127.0.0.1:3306/federal?sslMode=DISABLED&allo
 export FEDERAL_DB_USER=federation
 export FEDERAL_DB_PASSWORD=federation
 
-mvn test
+mvn -DskipTests package
 mvn spring-boot:run
 # 也可：SPRING_PROFILES_ACTIVE=dev mvn spring-boot:run（见 application-dev.yml）
 
