@@ -593,6 +593,8 @@ public class FederationProperties {
         private int pgvectorIvfflatLists = 100;
         private int pgvectorHnswM = 16;
         private int pgvectorHnswEfConstruction = 64;
+        /** 未短路时交给 insight 的「问题 + SQL」示例条数 */
+        private int fewShotTopK = 3;
 
         public double getMinConfidence() {
             return minConfidence;
@@ -740,6 +742,14 @@ public class FederationProperties {
 
         public int getPgvectorHnswEfConstruction() {
             return pgvectorHnswEfConstruction;
+        }
+
+        public int getFewShotTopK() {
+            return fewShotTopK;
+        }
+
+        public void setFewShotTopK(int fewShotTopK) {
+            this.fewShotTopK = fewShotTopK <= 0 ? 3 : fewShotTopK;
         }
 
         public void setPgvectorHnswEfConstruction(int pgvectorHnswEfConstruction) {

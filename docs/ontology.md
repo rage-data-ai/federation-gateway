@@ -80,7 +80,7 @@ Jena 规则推理覆盖子类、传递、逆属性、domain / range。`level >= 
 | GET | `/api/v1/ontology` | 全貌 Snapshot |
 | POST | `/api/v1/ontology/sparql` | P1 手写 SPARQL SELECT |
 | POST | `/api/v1/ontology/query-builder` | P2 按类拼 SPARQL |
-| POST | `/api/v1/ontology/nl-query` | P3 自然语言 → 受限 SPARQL |
+| POST | `/api/v1/ontology/nl-query` | P3 Voicebox：抽概念 → 链接 IRI → 只查 TBox 的 SPARQL |
 | GET | `/api/v1/ontology/health` | 映射缺口、未审定、孤儿实体等 |
 | GET | `/api/v1/ontology/turtle` | Turtle 导出 |
 | PUT | `/api/v1/ontology/concepts/{name}` 等 | 类 / 属性 / 关系 / 码值 / 派生概念 |
@@ -91,6 +91,8 @@ Jena 规则推理覆盖子类、传递、逆属性、domain / range。`level >= 
 | POST | `/api/v1/ontology/r2rml/generate` | 从已采集元数据生成直接映射并推 TBox |
 | POST | `/api/v1/ontology/r2rml/import` | 上传或粘贴 R2RML 并推 TBox |
 | POST | `/api/v1/ontology/embeddings/rebuild-milvus` | 重建 Milvus `ontology_terms` |
+
+`nl-query` 入参不变。流程：LLM 抽出概念短语 → 字面匹配并用 Milvus `ontology_terms` 链接 IRI → 把 IRI、label、comment 和邻域交给 LLM 生成只查 TBox 的 SELECT → `OntologySparqlGuard` 校验后在 TDB2 执行（默认带推理）→ 直接返回 SPARQL 和结果，并带 `concepts`、`linkedIris`。不使用 few-shot，不做 LLM 总结。LLM 未配置、调用失败或无法解析 SELECT 时返回错误；抽不出概念或链接不到 IRI 时返回空结果表并带警告。
 
 三条查本体的路径默认可以带推理。问业务数据仍走 SQL。
 

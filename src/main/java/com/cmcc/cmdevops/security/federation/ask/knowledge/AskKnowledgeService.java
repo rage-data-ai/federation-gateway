@@ -385,7 +385,10 @@ public class AskKnowledgeService {
         return new AskKnowledge(
                 mysql.id(),
                 question,
-                new AnswerPair(answer, mysql.answerPair().sql(), mysql.answerPair().caliber()),
+                new AnswerPair(
+                        answer,
+                        hit.sql() == null || hit.sql().isBlank() ? mysql.answerPair().sql() : hit.sql(),
+                        mysql.answerPair().caliber()),
                 mysql.evidence(),
                 mysql.sourceRunId(),
                 mysql.kindOrDefault(),
@@ -403,7 +406,7 @@ public class AskKnowledgeService {
         return new AskKnowledge(
                 hit.id(),
                 hit.question(),
-                new AnswerPair(hit.answer(), null, List.of()),
+                new AnswerPair(hit.answer(), hit.sql(), List.of()),
                 Map.of(),
                 null,
                 kind,

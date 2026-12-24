@@ -46,7 +46,7 @@ class AskDagTest {
         AskAgentTools tools = continuingTools();
         AskInsightTool insight = mock(AskInsightTool.class);
         when(insight.configured()).thenReturn(true);
-        when(insight.execute(any(), any(), any(), any(), any(), any()))
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("模型不可用"));
         List<String> events = run(tools, insight, "高危告警有多少");
         assertTrue(events.contains("error"));
@@ -69,7 +69,7 @@ class AskDagTest {
                 4,
                 false,
                 null);
-        when(insight.execute(any(), any(), any(), any(), any(), any()))
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new AskInsightTool.Result("共 3 条", query));
         List<String> events = run(tools, insight, "高危告警有多少");
         assertTrue(events.contains("answer"));
@@ -80,7 +80,7 @@ class AskDagTest {
         AskAgentTools tools = continuingTools();
         AskInsightTool insight = mock(AskInsightTool.class);
         when(insight.configured()).thenReturn(true);
-        when(insight.execute(any(), any(), any(), any(), any(), any()))
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new AskInsightTool.Result("  ", null));
         List<String> events = run(tools, insight, "高危告警有多少");
         assertTrue(events.contains("answer"));
@@ -136,7 +136,7 @@ class AskDagTest {
     private static AskAgentTools continuingTools() {
         AskAgentTools tools = mock(AskAgentTools.class);
         when(tools.executeKnowledge(any(), anyInt(), anyDouble()))
-                .thenReturn(new AskAgentTools.KnowledgeResult(List.of(), null, null, null, null, "continue"));
+                .thenReturn(new AskAgentTools.KnowledgeResult(List.of(), null, null, null, null, "continue", List.of()));
         when(tools.executeAlignBusinessContext(any(), any())).thenReturn(alertContext());
         when(tools.executeCheckAnswerability(any())).thenReturn(new AnswerabilityChecker.Answerability(
                 true, 1.0, OntologyTools.STATUS_OK, List.of("告警"), List.of(), ""));

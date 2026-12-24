@@ -26,6 +26,7 @@ import com.cmcc.cmdevops.security.federation.ontology.OntologyRepository;
 import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlGuard;
 import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlTemplates;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyStore;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyTermIndex;
 
 class OntologyThreeQueryPathsTest {
 
@@ -77,15 +78,15 @@ class OntologyThreeQueryPathsTest {
     }
 
     @Test
-    void path3NlFallsBackToTemplateWithoutLlm() {
+    void path3NlRequiresLlm() {
         LlmClient llm = new LlmClient(new FederationProperties(), new MemoryLlmSettingsStore());
-        OntologyNlQueryService nl = new OntologyNlQueryService(tools, queryService, llm);
-        var out = nl.ask("学生有哪些属性", true);
-        assertTrue(out.path().startsWith("nl-"));
-        assertTrue(out.seeds().contains("Student") || out.sparql() != null || !out.warnings().isEmpty());
-        if (out.sparql() != null) {
-            assertTrue(out.sparql().toUpperCase().contains("SELECT"));
-        }
+        OntologyTermIndex terms = new OntologyTermIndex(
+                new com.cmcc.cmdevops.security.federation.ask.ontologytools.HashingTermEmbedder(32),
+                null,
+                new tools.jackson.databind.ObjectMapper());
+        terms.rebuild(repository.snapshot());
+        OntologyNlQueryService nl = new OntologyNlQueryService(repository, queryService, terms, llm);
+        assertThrows(IllegalStateException.class, () -> nl.ask("学生有哪些属性", true));
     }
 
     @Test

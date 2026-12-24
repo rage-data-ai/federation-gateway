@@ -16,6 +16,12 @@ _Avoid_: ChatFlow 画布, 自由拖拽 DAG
 阿里 AgentScope Java；DataInsight 块内用 `ReActAgent` 调用 `run_readonly_sql`。模型客户端仍走 AgentScope。
 _Avoid_: Tinyflow, LangChain4j（已移除，模型客户端一律 AgentScope）
 
+**nl-query**:
+`POST /api/v1/ontology/nl-query`。Voicebox 式只查 OWL TBox，返回 SPARQL 与结果，不做总结。
+
+**few-shot（问数示例）**:
+已审核知识中的「问题 + 完整 SQL」，供 insight 生成 SQL 时参考。不写入本体。
+
 **Align（对齐）**:
 把自然语言问题命中到本体类/属性/关系（含必存术语向量）。
 _Avoid_: retrieve-only, RAG-only

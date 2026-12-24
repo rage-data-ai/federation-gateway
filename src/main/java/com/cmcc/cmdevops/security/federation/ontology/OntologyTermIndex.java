@@ -78,6 +78,7 @@ public class OntologyTermIndex {
         this.json = objectMapper;
         this.memory = milvus == null ? new ConcurrentHashMap<>() : Map.of();
         this.milvusReady = milvus == null;
+        this.lastError = null;
     }
 
     public synchronized void reloadEmbedder() {
@@ -224,7 +225,7 @@ public class OntologyTermIndex {
     }
 
     public boolean linkingReady() {
-        return milvusReady && embedder != null && lastError == null;
+        return embedder != null && lastError == null && (memoryMode() || milvusReady);
     }
 
     static String iriOf(OntologyIndex index, Term term) {

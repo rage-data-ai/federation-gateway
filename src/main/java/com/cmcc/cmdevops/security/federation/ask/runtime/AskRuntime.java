@@ -85,6 +85,7 @@ public class AskRuntime {
                 properties.getAsk().getMinConfidence(),
                 knowledge,
                 prompts);
+        this.tools.setFewShotTopK(properties.getAsk().getFewShotTopK());
         this.dag = new AskDag(this.tools, insightTool, DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
     }
 

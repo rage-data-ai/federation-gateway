@@ -107,7 +107,7 @@ public final class AskDag {
                         List.of(
                                 out("hitCount", "number"), out("bestScore", "number"), out("shortCircuit", "boolean"),
                                 out("hits", "array"), out("knowledgeId", "number"), out("answer", "string"),
-                                out("sql", "string"), out("outcome", "string"))),
+                                out("sql", "string"), out("fewShotExamples", "array"), out("outcome", "string"))),
                 spec("if_knowledge", "if-else", "知识是否短路", null,
                         List.of(InputParam.from("outcome", "string", "knowledge", "outcome")),
                         List.of(out("matched", "boolean"), out("route", "string"))),
@@ -174,7 +174,8 @@ public final class AskDag {
                                 InputParam.from("context", "object", "ontology_align", "context"),
                                 InputParam.from("scope", "object", "sql_scope", "scope"),
                                 InputParam.from("metadata", "object", "metadata", "report"),
-                                InputParam.from("conceptTables", "object", "resolve_concept_tables", "conceptTables")),
+                                InputParam.from("conceptTables", "object", "resolve_concept_tables", "conceptTables"),
+                                InputParam.from("fewShotExamples", "array", "knowledge", "fewShotExamples")),
                         List.of(
                                 out("answer", "string"), out("partial", "boolean"), out("rowCount", "number"),
                                 out("columns", "array"), out("concepts", "array"), out("outcome", "string"))),
@@ -328,6 +329,7 @@ public final class AskDag {
             outputs.put("knowledgeId", result.knowledgeId());
             outputs.put("answer", result.answer());
             outputs.put("sql", result.sql());
+            outputs.put("fewShotExamples", result.fewShotExamples() == null ? List.of() : result.fewShotExamples());
             outputs.put("outcome", result.outcome());
             session.knowledge = result;
             return blockPatch(spec, outputs, result.outcome());
@@ -530,8 +532,12 @@ public final class AskDag {
                 session.insightConcepts = concepts;
                 return blockPatch(spec, outputs, "answered");
             }
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> fewShot = inputs.get("fewShotExamples") instanceof List<?> list
+                    ? (List<Map<String, Object>>) list
+                    : List.of();
             AskInsightTool.Result result =
-                    insightTool.execute(question, context, scope, report, session.recorder.id(), tools);
+                    insightTool.execute(question, context, scope, report, session.recorder.id(), tools, fewShot);
             session.insight = result;
             String answer = result.answer() == null || result.answer().isBlank()
                     ? "（模型未返回文本，请查看 sql/metadata 事件）"

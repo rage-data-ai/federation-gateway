@@ -85,6 +85,7 @@ federation:
     history-window-turns: ${FEDERATION_ASK_HISTORY_WINDOW:12}
     # 同时进行的问数 SSE 上限
     max-concurrent: ${FEDERATION_ASK_MAX_CONCURRENT:32}
+    few-shot-top-k: 3
     # OpenAI 兼容 embeddings（NIM / 智谱等）。知识库默认接 Milvus，此项必填；仅单测无内存索引时可留空。
     embed-endpoint: ${FEDERATION_ASK_EMBED_ENDPOINT:}
     embed-api-key: ${FEDERATION_ASK_EMBED_API_KEY:}
