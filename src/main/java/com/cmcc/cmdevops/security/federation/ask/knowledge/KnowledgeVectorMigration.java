@@ -9,7 +9,8 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 /**
- * 把已审核知识迁入 {@code ask_knowledge_v2}。条数一致后检索走新集合；旧集合保留。
+ * 启动时把已审核知识写入 {@code ask_knowledge}（含 {@code sql}）。
+ * 旧集合若缺 {@code sql} 会先按新 schema 重建，再从知识正本重写，避免 few-shot 为空。
  */
 @Component
 public class KnowledgeVectorMigration implements ApplicationRunner {
@@ -28,9 +29,9 @@ public class KnowledgeVectorMigration implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         try {
             List<AskKnowledge> approved = store.list(AskKnowledge.APPROVED);
-            vectors.migrateApproved(approved);
+            vectors.reindexApproved(approved);
         } catch (RuntimeException e) {
-            log.warn("迁移 ask_knowledge_v2 失败，旧集合保留: {}", e.toString());
+            log.warn("重写 ask_knowledge 失败: {}", e.toString());
         }
     }
 }

@@ -46,7 +46,7 @@ ontology_align → if_align
 
 问数页内 Tab：对话、建议、提示词、知识。侧栏不单独做知识库或应用广场。
 
-- 知识：高分命中可短路作答；好评进入待审知识。问题向量在 Milvus 集合 `ask_knowledge_v2`（含 `sql` 字段；旧集合 `ask_knowledge` 保留）。未短路时 `knowledge` 输出相似度最高的 N 条「问题 + 完整 SQL」（默认 3，`federation.ask.few-shot-top-k`），`insight` 写入生成 SQL 的提示词。澄清后续跑跳过 `knowledge`，因此没有 few-shot。短路规则、DAG 节点和顺序不变。
+- 知识：高分命中可短路作答；好评进入待审知识。问题向量在 Milvus 集合 `ask_knowledge`（含 `sql` 字段）。若已有集合缺少 `sql`，删除后按新 schema 重建，再从知识正本重写已审核条目。未短路时 `knowledge` 输出相似度最高的 N 条「问题 + 完整 SQL」（默认 3，`federation.ask.few-shot-top-k`），`insight` 写入生成 SQL 的提示词。澄清后续跑跳过 `knowledge`，因此没有 few-shot。短路规则、DAG 节点和顺序不变。
 - 提示词：全局 ≈ Hermes `MEMORY.md`，个人 ≈ `USER.md`。
 - 记录：`fed_ask_run`；历史按登录用户隔离。
 

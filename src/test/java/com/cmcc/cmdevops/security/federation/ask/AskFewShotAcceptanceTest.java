@@ -51,8 +51,9 @@ class AskFewShotAcceptanceTest {
         assertTrue(prompt.contains("问题 + 完整 SQL") || prompt.contains("问题："));
         assertTrue(prompt.contains("高危告警有多少"));
         assertTrue(prompt.contains("SELECT COUNT(*)"));
-        assertEquals("ask_knowledge_v2", KnowledgeVectorIndex.COLLECTION);
-        assertEquals("ask_knowledge", KnowledgeVectorIndex.LEGACY_COLLECTION);
+        assertEquals("ask_knowledge", KnowledgeVectorIndex.COLLECTION);
+        index.reindexApproved(List.of(item));
+        assertTrue(index.search("高危告警有多少", 3).get(0).sql().contains("SELECT COUNT(*)"));
         assertFalse(prompt.isBlank());
     }
 }

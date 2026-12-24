@@ -15,7 +15,7 @@
 ### Added
 
 - `POST /api/v1/ontology/nl-query` 改为 Voicebox 流程：抽概念、字面与 Milvus 链接、生成只查 TBox 的 SELECT，返回 SPARQL、结果、`concepts` 与 `linkedIris`
-- 智能问数 few-shot 改为「问题 + 完整 SQL」，写入 Milvus `ask_knowledge_v2`；未短路时交给 insight
+- 智能问数 few-shot 改为「问题 + 完整 SQL」，仍写入 Milvus `ask_knowledge`（schema 增加 `sql`；缺字段则重建并从知识正本重写已审核条目）；未短路时交给 insight
 - 从已采集元数据生成直接映射或导入 R2RML，推出 OWL TBox，投影 `fed:` 注解，并同步写入 Milvus `ontology_terms`；控制台可生成、导入并查看 diff
 - 本体快照与索引按完整 IRI 识别类 / 数据属性 / 对象属性；带 `/` 的 IRI 用 by-iri 接口编辑
 - 本体健康检查：`GET /api/v1/ontology/health` + 控制台「健康检查」（映射缺口、未审定、孤儿实体等；见 `docs/ontology.md`）

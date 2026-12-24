@@ -26,14 +26,13 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * 知识向量索引。Milvus 集合字段：
  * {@code id, question, answer(问答对), sql, year, version, dense_vector, sparse_vector}。
- * 旧集合 {@code ask_knowledge} 不能新增字段，因此写入 {@code ask_knowledge_v2}。
+ * 集合名仍为 {@code ask_knowledge}。若已有集合缺少 {@code sql} 字段，删除后按新 schema 重建。
  * 稠密向量由 {@code question} 嵌入；稀疏向量为简易词袋（占位，供后续混合检索）。
  */
 @Component
 public class KnowledgeVectorIndex {
 
-    public static final String LEGACY_COLLECTION = "ask_knowledge";
-    public static final String COLLECTION = "ask_knowledge_v2";
+    public static final String COLLECTION = "ask_knowledge";
     public static final String DENSE_FIELD = "dense_vector";
     public static final String SPARSE_FIELD = "sparse_vector";
 
@@ -209,16 +208,19 @@ public class KnowledgeVectorIndex {
         }
     }
 
-    public void migrateApproved(List<AskKnowledge> approved) {
+    /** 从知识正本重写已审核条目，保证 {@code ask_knowledge} 含 {@code sql}。 */
+    public void reindexApproved(List<AskKnowledge> approved) {
         if (approved == null) {
             return;
         }
+        int written = 0;
         for (AskKnowledge item : approved) {
             if (item != null && AskKnowledge.APPROVED.equals(item.status())) {
                 upsert(item);
+                written++;
             }
         }
-        log.info("ask_knowledge_v2 已迁入已审核知识 {} 条；旧集合 {} 保留", approved.size(), LEGACY_COLLECTION);
+        log.info("ask_knowledge 已重写已审核知识 {} 条", written);
     }
 
     public List<Hit> search(String question, int limit) {
@@ -285,7 +287,7 @@ public class KnowledgeVectorIndex {
             }
             SchemaStatus status = describeSchema();
             if (status == SchemaStatus.LEGACY_OR_MISMATCH) {
-                log.warn("Milvus 集合 {} schema 不匹配（需 dense_vector/sparse_vector/answer/year/version），删除后重建", COLLECTION);
+                log.warn("Milvus 集合 {} schema 不匹配（需 dense_vector/sparse_vector/answer/sql/year/version），删除后重建", COLLECTION);
                 try {
                     post("/v2/vectordb/collections/drop", Map.of("collectionName", COLLECTION));
                 } catch (RuntimeException e) {
