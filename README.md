@@ -2,7 +2,7 @@
 
 **Java 自研轻量网关 + Trino 联邦主引擎**。
 
-问数编排为 **Spring AI Alibaba StateGraph** 上的 Dify 风格 DAG：每个块声明输入/输出参数，下游只引用上游出参。DataInsight 块内仍用 AgentScope 调只读 SQL。
+问数由 **Spring AI Alibaba StateGraph** 编排。通过本体和元数据核对后，分析节点才会用 AgentScope 调用受限的只读 SQL；控制台可查看执行步骤及输入输出。
 
 网关负责鉴权、审计、配额、结果缓存、SQL 解析改写和智能路由；跨源 JOIN 交给 Trino。控制台提供本体管理与智能问数，并支持评价、补充提示词与建议。
 

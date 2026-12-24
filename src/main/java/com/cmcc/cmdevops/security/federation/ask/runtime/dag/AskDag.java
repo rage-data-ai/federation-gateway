@@ -2,14 +2,6 @@ package com.cmcc.cmdevops.security.federation.ask.runtime.dag;
 
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.CHECK_ANSWERABILITY;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.INSIGHT;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.KNOWLEDGE;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.METADATA;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.ONTOLOGY_ALIGN;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.RESOLVE_CONCEPT_TABLES;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.SQL_SCOPE;
-import static com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskBlocks.TBOX_SPARQL;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,11 +24,12 @@ import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
 import com.cmcc.cmdevops.security.federation.ask.SqlGuard;
+import com.cmcc.cmdevops.security.federation.ask.SqlScopeBuilder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
+import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskAgentTools;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskInsightTool;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskResume;
-import com.cmcc.cmdevops.security.federation.ask.runtime.dag.DifyIo.NodeSpec;
 
 /** 只编译一次。条件边负责路由；节点只产出下游变量，或返回本轮唯一的终态。 */
 public final class AskDag {
@@ -44,6 +37,14 @@ public final class AskDag {
     private static final Logger log = LoggerFactory.getLogger(AskDag.class);
     private static final String SESSION = "ask.session";
     private static final String REPLY = "reply";
+    private static final String CONTEXT = "context";
+    private static final String VERIFIED = "verified";
+    private static final String KNOWLEDGE_RESULT = "knowledgeResult";
+    private static final Step KNOWLEDGE = new Step("knowledge", "知识检索", "tool");
+    private static final Step ONTOLOGY_ALIGN = new Step("ontology_align", "本体对齐", "tool");
+    private static final Step CHECK_ANSWERABILITY = new Step("check_answerability", "可答性检查", "tool");
+    private static final Step METADATA = new Step("metadata", "核对表和列", "tool");
+    private static final Step INSIGHT = new Step("insight", "生成答案", "llm");
     private final AskInsightTool insightTool;
     private final double knowledgeThreshold;
     private final CompiledGraph graph;
@@ -54,13 +55,25 @@ public final class AskDag {
         }
     }
 
-    private record Session(AskAgentTools tools, AskRunRecorder recorder) {
+    private record Session(String question, AskResume resume, AskAgentTools tools, AskRunRecorder recorder) {
+    }
+
+    private record Step(String id, String title, String type) {
+    }
+
+    private record Verified(SqlGuard.Scope scope, MetadataReport metadata) {
     }
 
     @FunctionalInterface
     private interface Block {
-        /** 返回 null 表示沿正常边继续，非空则结束本次请求。 */
-        Reply execute(Session session, Map<String, Object> inputs, Map<String, Object> outputs) throws Exception;
+        Map<String, Object> execute(Session session, OverAllState state, Evidence evidence);
+    }
+
+    /** 展示用证据不参与路由和下游取值。 */
+    private record Evidence(Map<String, Object> inputs, Map<String, Object> outputs) {
+        Evidence() {
+            this(new LinkedHashMap<>(), new LinkedHashMap<>());
+        }
     }
 
     public AskDag(AskInsightTool insightTool, double knowledgeThreshold) {
@@ -73,10 +86,7 @@ public final class AskDag {
                     Map.of("new", KNOWLEDGE.id(), "resume", ONTOLOGY_ALIGN.id()));
             add(dag, KNOWLEDGE, this::knowledge, ONTOLOGY_ALIGN);
             add(dag, ONTOLOGY_ALIGN, this::align, CHECK_ANSWERABILITY);
-            add(dag, CHECK_ANSWERABILITY, this::check, RESOLVE_CONCEPT_TABLES);
-            add(dag, RESOLVE_CONCEPT_TABLES, this::tables, TBOX_SPARQL);
-            add(dag, TBOX_SPARQL, this::neighborhood, SQL_SCOPE);
-            add(dag, SQL_SCOPE, this::scope, METADATA);
+            add(dag, CHECK_ANSWERABILITY, this::check, METADATA);
             add(dag, METADATA, this::metadata, INSIGHT);
             add(dag, INSIGHT, this::insight, null);
             graph = dag.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().build()).build());
@@ -87,22 +97,17 @@ public final class AskDag {
 
     public Reply run(String question, AskResume resume, boolean continuing, AskAgentTools tools, AskRunRecorder recorder) {
         RunnableConfig config = RunnableConfig.builder().threadId(recorder.id())
-                .addMetadata(SESSION, new Session(tools, recorder)).build();
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("entry", continuing ? "resume" : "new");
-        inputs.put("sys", Map.of("question", question, "selectedEntities", resume.selectedEntities(),
-                "confirmedDefinitions", resume.confirmedDefinitions()));
-        if (continuing) {
-            inputs.put(KNOWLEDGE.id(), Map.of("fewShotExamples", resume.fewShotExamples()));
-        }
-        return graph.invoke(inputs, config).flatMap(state -> state.value(REPLY, Reply.class)).orElseThrow();
+                .addMetadata(SESSION, new Session(question, resume, tools, recorder)).build();
+        return graph.invoke(Map.of("entry", continuing ? "resume" : "new"), config)
+                .flatMap(state -> state.value(REPLY, Reply.class)).orElseThrow();
     }
 
-    private static void add(StateGraph dag, NodeSpec spec, Block block, NodeSpec next) throws GraphStateException {
-        dag.addNode(spec.id(), node_async((state, config) -> {
-            Session session = (Session) config.metadata(SESSION).orElseThrow();
-            return invoke(session, state, spec, block);
-        }));
+    private static Session session(RunnableConfig config) {
+        return (Session) config.metadata(SESSION).orElseThrow();
+    }
+
+    private static void add(StateGraph dag, Step spec, Block block, Step next) throws GraphStateException {
+        dag.addNode(spec.id(), node_async((state, config) -> invoke(session(config), state, spec, block)));
         if (next == null) {
             dag.addEdge(spec.id(), StateGraph.END);
         } else {
@@ -111,7 +116,7 @@ public final class AskDag {
         }
     }
 
-    private static Map<String, Object> invoke(Session session, OverAllState state, NodeSpec spec, Block block) {
+    private static Map<String, Object> invoke(Session session, OverAllState state, Step spec, Block block) {
         var recorder = session.recorder();
         long started = System.nanoTime();
         recorder.emit("stage", Map.of("id", spec.id(), "message", spec.title()));
@@ -119,52 +124,47 @@ public final class AskDag {
         trace.put("nodeId", spec.id());
         trace.put("title", spec.title());
         trace.put("type", spec.type());
-        trace.put("tool", spec.tool());
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        Reply reply;
+        recorder.emit("node_start", new LinkedHashMap<>(trace));
+        var evidence = new Evidence();
+        Map<String, Object> changes;
         try {
-            Map<String, Object> inputs = DifyVariablePool.resolveInputs(state, spec.inputs());
-            trace.put("inputs", inputs);
-            trace.put("inputParams", DifyVariablePool.describeInputs(spec.inputs(), inputs));
-            recorder.emit("node_start", new LinkedHashMap<>(trace));
-            reply = block.execute(session, inputs, outputs);
-        } catch (Exception e) {
+            changes = block.execute(session, state, evidence);
+        } catch (RuntimeException e) {
             log.warn("问数节点失败 runId={} node={}", recorder.id(), spec.id(), e);
-            if (!trace.containsKey("inputs")) {
-                trace.put("inputs", Map.of());
-                trace.put("inputParams", DifyVariablePool.describeInputs(spec.inputs(), Map.of()));
-                recorder.emit("node_start", new LinkedHashMap<>(trace));
-            }
             String message = spec.title() + "执行失败，请检查配置或重试";
             trace.put("error", message);
-            reply = new Reply("error", Map.of("nodeId", spec.id(), "message", message));
+            changes = stop(new Reply("error", Map.of("nodeId", spec.id(), "message", message)));
         }
+        Reply reply = (Reply) changes.get(REPLY);
         String outcome = reply == null ? "continue" : "answer".equals(reply.event()) ? "answered" : reply.event();
-        outputs.put("outcome", outcome);
         trace.put("outcome", outcome);
         trace.put("durationMs", (System.nanoTime() - started) / 1_000_000);
-        trace.put("outputs", outputs);
-        trace.put("outputParams", DifyVariablePool.describeOutputs(spec.outputs(), outputs));
+        trace.put("inputs", evidence.inputs());
+        trace.put("outputs", evidence.outputs());
         recorder.emit("node_finish", trace);
-        return reply == null ? Map.of(spec.id(), outputs) : Map.of(spec.id(), outputs, REPLY, reply);
+        return changes;
     }
 
-    private Reply knowledge(Session s, Map<String, Object> in, Map<String, Object> out) {
-        var result = s.tools().executeKnowledge((String) in.get("query"), (int) in.get("topK"), knowledgeThreshold);
+    private static Map<String, Object> stop(Reply reply) {
+        return Map.of(REPLY, reply);
+    }
+
+    private Map<String, Object> knowledge(Session s, OverAllState state, Evidence evidence) {
+        int topK = AskKnowledgeService.DEFAULT_TOP_K;
+        evidence.inputs().put("question", s.question());
+        evidence.inputs().put("topK", topK);
+        var result = s.tools().executeKnowledge(s.question(), topK, knowledgeThreshold);
         boolean answered = "answered".equals(result.outcome());
+        var out = evidence.outputs();
         out.put("hitCount", result.hits().size());
-        out.put("bestScore", result.bestScore());
-        out.put("shortCircuit", answered);
         out.put("hits", result.hits());
-        out.put("knowledgeId", result.knowledgeId());
-        out.put("answer", result.answer());
-        out.put("sql", result.sql());
-        out.put("fewShotExamples", result.fewShotExamples());
+        out.put("exampleCount", result.fewShotExamples().size());
+        s.recorder().setFewShotExamples(result.fewShotExamples());
         if (!result.hits().isEmpty()) {
             s.recorder().emit("knowledge", Map.of("hits", result.hits(), "matches", result.hits()));
         }
         if (!answered) {
-            return null;
+            return Map.of(KNOWLEDGE_RESULT, result);
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("answer", result.answer());
@@ -172,24 +172,23 @@ public final class AskDag {
         payload.put("fromKnowledge", true);
         payload.put("knowledgeId", result.knowledgeId());
         payload.put("sql", result.sql());
-        return new Reply("answer", payload);
+        return stop(new Reply("answer", payload));
     }
 
-    @SuppressWarnings("unchecked")
-    private Reply align(Session s, Map<String, Object> in, Map<String, Object> out) {
-        List<String> selected = (List<String>) in.get("selectedEntities");
-        BusinessContext ctx = s.tools().executeAlignBusinessContext((String) in.get("question"), selected);
-        s.tools().bind(s.recorder(), ctx);
-        out.put("context", ctx);
+    private Map<String, Object> align(Session s, OverAllState state, Evidence evidence) {
+        var selected = s.resume().selectedEntities();
+        evidence.inputs().put("question", s.question());
+        evidence.inputs().put("selectedEntities", selected);
+        BusinessContext ctx = s.tools().executeAlignBusinessContext(s.question(), selected);
+        var out = evidence.outputs();
         out.put("status", ctx.status());
         out.put("confidence", ctx.confidence());
         out.put("concepts", ctx.concepts().stream().map(ConceptView::name).toList());
-        out.put("seed", ctx.concepts().isEmpty() ? "" : ctx.concepts().getFirst().name());
         out.put("hits", ctx.matches());
         Reply decision = clarification(ctx, selected, s.tools());
         s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
         s.recorder().emit("ontology", Map.of("mode", decision == null ? "deterministic" : "clarify", "context", ctx));
-        return decision;
+        return decision == null ? Map.of(CONTEXT, ctx) : stop(decision);
     }
 
     private static Reply clarification(BusinessContext ctx, List<String> selected, AskAgentTools tools) {
@@ -226,94 +225,83 @@ public final class AskDag {
         return Map.of("name", name, "labelZh", label == null ? name : label, "kind", kind);
     }
 
-    private Reply check(Session s, Map<String, Object> in, Map<String, Object> out) {
-        BusinessContext ctx = (BusinessContext) in.get("context");
+    private Map<String, Object> check(Session s, OverAllState state, Evidence evidence) {
+        var ctx = state.value(CONTEXT, BusinessContext.class).orElseThrow();
+        var confirmed = s.resume().confirmedDefinitions();
+        evidence.inputs().put("confirmedDefinitions", confirmed);
+        var out = evidence.outputs();
         var check = s.tools().executeCheckAnswerability(ctx);
-        out.put("answerability", check);
         out.put("answerable", check.answerable());
         out.put("coverage", check.coverage());
         out.put("suggestion", check.suggestion());
         out.put("gaps", check.gaps());
         s.recorder().emit("answerability", check);
         if (!check.answerable()) {
-            return Reply.revise(check.suggestion());
+            return stop(Reply.revise(check.suggestion()));
         }
         List<String> pending = ctx.axioms().stream().filter(a -> !a.certified())
                 .map(AskInsightTool::definition).sorted().toList();
         out.put("definitions", pending);
-        if (!pending.equals(in.get("confirmedDefinitions"))) {
+        if (!pending.equals(confirmed)) {
             if (pending.isEmpty()) {
-                return Reply.revise("待确认的业务口径已失效，请重新提问");
+                return stop(Reply.revise("待确认的业务口径已失效，请重新提问"));
             }
-            return new Reply("clarify", Map.of("action", "confirm", "candidates", List.of(),
-                    "message", "以下口径尚未审定，是否仅在本次问数中使用？", "definitions", pending));
+            return stop(new Reply("clarify", Map.of("action", "confirm", "candidates", List.of(),
+                    "message", "以下口径尚未审定，是否仅在本次问数中使用？", "definitions", pending)));
         }
-        return null;
+        return Map.of();
     }
 
-    private Reply tables(Session s, Map<String, Object> in, Map<String, Object> out) {
-        BusinessContext ctx = (BusinessContext) in.get("context");
-        out.putAll(s.tools().executeResolveConceptTables(ctx));
-        if (((Number) out.get("mappedCount")).intValue() != ctx.concepts().size()) {
-            return Reply.revise("概念缺少物理表映射，请在本体中配置 catalog.schema.table 后重新提问");
+    private Map<String, Object> metadata(Session s, OverAllState state, Evidence evidence) {
+        var ctx = state.value(CONTEXT, BusinessContext.class).orElseThrow();
+        var missing = ctx.concepts().stream().filter(c -> c.table() == null || c.table().isBlank())
+                .map(ConceptView::name).toList();
+        if (!missing.isEmpty()) {
+            evidence.outputs().put("unmappedConcepts", missing);
+            return stop(Reply.revise("概念缺少物理表映射，请在本体中配置 catalog.schema.table 后重新提问"));
         }
-        return null;
-    }
-
-    private Reply neighborhood(Session s, Map<String, Object> in, Map<String, Object> out) throws Exception {
-        out.putAll(s.tools().executeClassNeighborhood((String) in.get("className")));
-        List<?> rows = (List<?>) out.get("rows");
-        out.put("rowCount", rows.size());
-        out.put("rows", rows.stream().limit(30).toList());
-        s.recorder().emit("tbox", new LinkedHashMap<>(out));
-        return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Reply scope(Session s, Map<String, Object> in, Map<String, Object> out) {
-        var scope = s.tools().executeBuildSqlScope((BusinessContext) in.get("context"),
-                (Map<String, String>) in.get("conceptTables"));
-        out.put("scope", scope);
-        out.put("tables", List.copyOf(scope.tables()));
-        out.put("largeTables", scope.largeTables());
-        out.put("tableCount", scope.tables().size());
-        out.put("conceptTables", in.get("conceptTables"));
-        return scope.tables().isEmpty() ? Reply.revise("没有允许查询的表，请检查本体映射") : null;
-    }
-
-    private Reply metadata(Session s, Map<String, Object> in, Map<String, Object> out) {
-        var report = s.tools().executeVerifyAskMetadata((BusinessContext) in.get("context"));
+        var scope = SqlScopeBuilder.from(ctx);
+        evidence.inputs().put("mappedTables", scope.tables());
+        if (scope.tables().isEmpty()) {
+            return stop(Reply.revise("没有允许查询的表，请检查本体映射"));
+        }
+        var report = s.tools().executeVerifyAskMetadata(ctx);
         boolean recovery = !report.recovered().isEmpty();
-        out.put("report", report);
+        var out = evidence.outputs();
         out.put("tables", report.tables());
         out.put("issues", report.issues());
         out.put("recovery", recovery);
         s.recorder().emit("metadata", Map.of("recovery", recovery, "report", report));
-        if (!report.issues().isEmpty() || !report.scope().tables().containsAll((List<?>) in.get("tables"))) {
-            return Reply.revise("元数据核对未通过，请检查表和列的映射、重新采集元数据后再提问");
+        if (!report.issues().isEmpty() || !report.scope().tables().containsAll(scope.tables())) {
+            return stop(Reply.revise("元数据核对未通过，请检查表和列的映射、重新采集元数据后再提问"));
         }
-        return null;
+        return Map.of(VERIFIED, new Verified(scope, report));
     }
 
-    @SuppressWarnings("unchecked")
-    private Reply insight(Session s, Map<String, Object> in, Map<String, Object> out) {
-        BusinessContext ctx = (BusinessContext) in.get("context");
-        MetadataReport report = (MetadataReport) in.get("metadata");
+    private Map<String, Object> insight(Session s, OverAllState state, Evidence evidence) {
+        var ctx = state.value(CONTEXT, BusinessContext.class).orElseThrow();
+        var verified = state.value(VERIFIED, Verified.class).orElseThrow();
+        var examples = state.value(KNOWLEDGE_RESULT, AskAgentTools.KnowledgeResult.class)
+                .map(AskAgentTools.KnowledgeResult::fewShotExamples).orElseGet(s.resume()::fewShotExamples);
+        var report = verified.metadata();
         List<String> concepts = ctx.concepts().stream().map(ConceptView::name).toList();
-        out.put("concepts", concepts);
+        evidence.inputs().put("question", s.question());
+        evidence.inputs().put("tables", verified.scope().tables());
+        evidence.inputs().put("exampleCount", examples.size());
+        var out = evidence.outputs();
         if (!insightTool.configured()) {
             String text = "已对齐 " + String.join("、", concepts) + "，核对了 " + report.tables().size()
                     + " 张表。未配置大模型，已跳过 SQL。请在「模型」中配置后重新提问。";
             out.put("partial", true);
-            out.put("answer", text);
-            return new Reply("answer", Map.of("answer", text, "text", text, "partial", true));
+            return stop(new Reply("answer", Map.of("answer", text, "text", text, "partial", true)));
         }
-        var result = insightTool.execute((String) in.get("query"), ctx, (SqlGuard.Scope) in.get("scope"), report,
-                s.recorder().id(), s.tools(), (List<Map<String, Object>>) in.get("fewShotExamples"));
+        var result = insightTool.execute(s.question(), ctx, verified.scope(), report,
+                s.recorder().id(), s.tools(), examples, s.recorder());
         if (result.answer() == null || result.answer().isBlank() || result.query() != null && !result.query().success()) {
-            return new Reply("error", Map.of("nodeId", INSIGHT.id(), "message", "分析未返回有效结果，请重试"));
+            String message = "分析未返回有效结果，请重试";
+            out.put("message", message);
+            return stop(new Reply("error", Map.of("nodeId", INSIGHT.id(), "message", message)));
         }
-        out.put("answer", result.answer());
         out.put("partial", false);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("answer", result.answer());
@@ -326,6 +314,6 @@ public final class AskDag {
             payload.put("columns", query.columns());
             payload.put("rowCount", query.rowCount());
         }
-        return new Reply("answer", payload);
+        return stop(new Reply("answer", payload));
     }
 }

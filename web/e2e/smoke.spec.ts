@@ -222,6 +222,39 @@ test.describe('console smoke', () => {
     await expect(page.getByRole('button', { name: '发送问题' })).toBeDisabled()
   })
 
+  test('ask trace shows the decision and only reveals technical evidence on demand', async ({ page }) => {
+    const node = { nodeId: 'ontology_align', title: '本体对齐', type: 'tool' }
+    const events: Array<[string, unknown]> = [
+      ['node_start', node],
+      ['node_finish', {
+        ...node, outcome: 'clarify', durationMs: 12,
+        inputs: { selectedEntities: [] },
+        outputs: { status: 'ambiguous', hits: [{ name: 'ShopCustomer', score: 0.85 }] }
+      }],
+      ['clarify', {
+        action: 'select', message: '请选择一个业务对象',
+        candidates: [{ name: 'ShopCustomer', labelZh: '门店客户' }]
+      }],
+      ['done', {}]
+    ]
+    await page.route('**/api/v1/ask', (route) => route.fulfill({
+      contentType: 'text/event-stream',
+      body: events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+    }))
+    await page.goto('/')
+    await page.getByRole('button', { name: '智能问数' }).click()
+    await page.getByRole('textbox', { name: '问题输入' }).fill('统计顾客数量')
+    await page.getByRole('button', { name: '发送问题' }).click()
+    await expect(page.getByRole('button', { name: /门店客户/ })).toBeEnabled()
+    await page.getByRole('button', { name: '展开过程' }).click()
+    const trace = page.locator('#ask-trace-0')
+    await expect(trace.getByRole('heading', { name: '执行步骤' })).toBeVisible()
+    await expect(trace.getByText('匹配到多个业务对象，等待用户选择')).toBeVisible()
+    await expect(trace.getByText(/ShopCustomer/)).toBeHidden()
+    await trace.getByText('输入与输出', { exact: true }).click()
+    await expect(trace.getByText(/ShopCustomer/)).toBeVisible()
+  })
+
   test('rate an answer, suggest a fix, and handle the suggestion', async ({ page }) => {
     const question = '最近一天高危告警最多的资产'
     const suggestions: Array<Record<string, unknown>> = []

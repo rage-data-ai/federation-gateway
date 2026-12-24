@@ -12,26 +12,55 @@ import {
   SQL_STATUS,
   lastStage,
   userMessage,
-  useAskStream
+  useAskStream,
+  type AskNodeRun
 } from './composables/useAskStream'
 import { useAskLlmStatus } from './composables/useAskLlmStatus'
 import type { AskRunView } from './types'
 
-function formatParam(value: unknown): string {
-  if (value === undefined) {
-    return '—'
+function nodeStatus(run: AskNodeRun): string {
+  if (run.status === 'error') return '失败'
+  if (run.status === 'running') return '进行中'
+  if (run.outcome === 'clarify') return '需要澄清'
+  if (run.outputs.partial === true) return '未执行 SQL'
+  if (run.outcome === 'answered') return '已作答'
+  return '完成'
+}
+
+function nodeSummary(run: AskNodeRun): string {
+  const out = run.outputs
+  if (run.error) return run.error
+  if (typeof out.message === 'string') return out.message
+  if (run.status !== 'ok') return ''
+  switch (run.nodeId) {
+    case 'knowledge':
+      if (run.outcome === 'answered') return '直接采用已审核的知识库回答'
+      if (out.hitCount === 0) return '未命中，继续匹配本体'
+      if (typeof out.hitCount === 'number') return `命中 ${out.hitCount} 条，继续匹配本体`
+      break
+    case 'ontology_align': {
+      if (out.status === 'ambiguous') return '匹配到多个业务对象，等待用户选择'
+      if (Array.isArray(out.concepts) && out.concepts.length) {
+        return `已匹配：${out.concepts.slice(0, 3).join('、')}${out.concepts.length > 3 ? '等' : ''}`
+      }
+      if (run.outcome === 'clarify') return '未能确定业务对象'
+      break
+    }
+    case 'check_answerability':
+      if (run.outcome === 'clarify') {
+        if (out.answerable === false && typeof out.suggestion === 'string') return out.suggestion
+        if (Array.isArray(out.definitions) && out.definitions.length) return '请核对未审定的业务口径'
+      }
+      break
+    case 'metadata':
+      if (Array.isArray(out.unmappedConcepts) && out.unmappedConcepts.length) return '存在未映射的概念'
+      if (run.outcome === 'clarify') return '表或列未通过核对'
+      if (Array.isArray(out.tables)) return `已核对 ${out.tables.length} 张表`
+      break
+    case 'insight':
+      if (typeof out.rowCount === 'number') return `查询返回 ${out.rowCount} 行`
   }
-  if (value === null) {
-    return 'null'
-  }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return String(value)
-  }
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
+  return ''
 }
 
 const { status, statusError, ready, needsKey, openLlmSettings } = useAskLlmStatus()
@@ -130,7 +159,7 @@ function onConversationDeleted(conversationId: string) {
     >
       <div v-if="!turns.length" class="welcome">
         <h2>智能问数</h2>
-        <p class="hint">用业务语言提问：按 Dify 风格 DAG 逐步执行，每块都有输入/输出参数；口径缺失时会先澄清。</p>
+        <p class="hint">用业务语言提问。遇到歧义或未审定的口径时，会先请你确认。</p>
         <p v-if="statusError" class="err" role="alert">{{ statusError }}</p>
         <div class="samples" role="group" aria-label="默认问题">
           <p class="hint" id="ask-samples-hint">默认问题</p>
@@ -166,80 +195,28 @@ function onConversationDeleted(conversationId: string) {
           </div>
 
           <div v-if="turn.showTrace" :id="`ask-trace-${idx}`" class="trace">
-            <!-- 过程只按 DAG 步骤展示；对齐/可答性等都是本体步骤出参，不再单独冒充一步 -->
             <section v-if="turn.nodeRuns?.length" class="step">
-              <h4><span class="tag">DAG</span>步骤证据（输入参数 / 输出参数）</h4>
-              <div
+              <h4>执行步骤</h4>
+              <ol class="node-runs">
+              <li
                 v-for="(run, nidx) in turn.nodeRuns"
                 :key="`${run.nodeId}-${nidx}`"
-                class="line node-run"
-                :class="run.status"
+                class="node-run"
               >
-                <strong>{{ run.title || run.nodeId }}</strong>
-                <em>{{ run.type }}</em>
-                <em>{{ run.status }}</em>
-                <em v-if="run.outcome">→ {{ run.outcome }}</em>
-                <em v-if="run.durationMs != null">{{ run.durationMs }}ms</em>
-                <p v-if="run.error" class="warn">{{ run.error }}</p>
-                <ul
-                  v-if="run.nodeId === 'ontology_align' && Array.isArray(run.outputs?.hits) && run.outputs.hits.length"
-                  class="chips"
-                >
-                  <li
-                    v-for="hit in run.outputs.hits as Array<Record<string, unknown>>"
-                    :key="String(hit.name || hit.matchedText)"
-                  >
-                    「{{ hit.matchedText || hit.name }}」→ {{ hit.labelZh || hit.name }}
-                    <em>{{ hit.kind }} {{ hit.score }}</em>
-                  </li>
-                </ul>
-                <p
-                  v-if="run.nodeId === 'check_answerability' && typeof run.outputs?.suggestion === 'string'"
-                  class="line"
-                >
-                  {{ run.outputs.suggestion }}
-                </p>
-                <p
-                  v-if="run.nodeId === 'resolve_concept_tables' && typeof run.outputs?.howConceptTables === 'string'"
-                  class="line"
-                >
-                  表映射来源：{{ run.outputs.howConceptTables }}
-                </p>
-                <ul
-                  v-if="run.nodeId === 'resolve_concept_tables' && Array.isArray(run.outputs?.conceptTableDerivation)"
-                  class="chips"
-                >
-                  <li
-                    v-for="(row, didx) in run.outputs.conceptTableDerivation as Array<Record<string, unknown>>"
-                    :key="String(row.concept || didx)"
-                  >
-                    {{ row.concept }} → <code>{{ row.table || '无映射' }}</code>
-                    <em>{{ row.lookup }}</em>
-                  </li>
-                </ul>
-                <ul v-if="run.inputParams?.length" class="params">
-                  <li v-for="param in run.inputParams" :key="`in-${run.nodeId}-${param.name}`">
-                    <code>{{ param.name }}</code>
-                    <em v-if="param.selector?.length">← {{ param.selector.join('.') }}</em>
-                    <span>{{ formatParam(param.value) }}</span>
-                  </li>
-                </ul>
-                <ul v-if="run.outputParams?.length" class="params">
-                  <li v-for="param in run.outputParams" :key="`out-${run.nodeId}-${param.name}`">
-                    <code>{{ param.name }}</code>
-                    <em>{{ param.type || 'any' }}</em>
-                    <span>{{ formatParam(param.value) }}</span>
-                  </li>
-                </ul>
-                <details v-if="Object.keys(run.inputs || {}).length">
-                  <summary>入参 JSON</summary>
-                  <pre class="sql">{{ JSON.stringify(run.inputs, null, 2) }}</pre>
+                <div class="node-head">
+                  <strong>{{ run.title || run.nodeId }}</strong>
+                  <span class="node-status" :class="{ failed: run.status === 'error', 'needs-input': run.outcome === 'clarify' }">
+                    {{ nodeStatus(run) }}
+                  </span>
+                  <span v-if="run.durationMs != null" class="node-time">{{ run.durationMs }} ms</span>
+                </div>
+                <p v-if="nodeSummary(run)" class="node-summary">{{ nodeSummary(run) }}</p>
+                <details v-if="Object.keys(run.inputs).length || Object.keys(run.outputs).length">
+                  <summary>输入与输出</summary>
+                  <pre class="sql">{{ JSON.stringify({ 输入: run.inputs, 输出: run.outputs }, null, 2) }}</pre>
                 </details>
-                <details v-if="Object.keys(run.outputs || {}).length">
-                  <summary>出参 JSON</summary>
-                  <pre class="sql">{{ JSON.stringify(run.outputs, null, 2) }}</pre>
-                </details>
-              </div>
+              </li>
+              </ol>
             </section>
 
             <!-- 无 nodeRuns 时的旧轨迹回退 -->
@@ -546,49 +523,56 @@ function onConversationDeleted(conversationId: string) {
   color: var(--warn);
 }
 
-.node-run {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
+.node-runs {
+  margin: 0;
+  padding-inline-start: 22px;
 }
 
-.node-run em {
-  margin-left: 6px;
-  font-style: normal;
-  font-size: 11px;
+.node-run {
+  min-width: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.node-run::marker,
+.node-time,
+.node-summary {
   color: var(--muted);
 }
 
-.node-run.error strong {
-  color: var(--err);
+.node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
 }
 
-.node-run .params {
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
+.node-status,
+.node-time,
+.node-summary {
   font-size: 12px;
 }
 
-.node-run .params li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 2px 0;
-}
+.node-status.failed { color: var(--err); }
+.node-status.needs-input { color: var(--warn); }
 
-.node-run .params span {
-  color: var(--muted);
-  word-break: break-all;
-}
-
-.node-run details {
-  margin-top: 4px;
+.node-summary {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
 }
 
 .node-run summary {
+  width: fit-content;
+  margin-top: 3px;
   cursor: pointer;
   font-size: 12px;
   color: var(--muted);
+}
+
+.node-run pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .sql {
