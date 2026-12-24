@@ -69,7 +69,7 @@ docker compose -f docker-compose.deps.yml --profile milvus up -d   # 可选
 # Trino：kubectl apply -f docker/trino/trinok8s.yaml 后设 TRINO_JDBC_URL=jdbc:trino://<节点IP>:30081
 ```
 
-Milvus 为单机嵌入式 etcd + 本地存储（`docker/milvus/`），不另起 etcd/minio。
+Milvus 为单机嵌入式 etcd + 本地存储，不另起 etcd/minio。
 
 问数与控制台模型客户端均走 **AgentScope**（`dashscope` / `openai` 兼容 / `anthropic` 兼容扩展模块）。默认协议 `dashscope` + `qwen-plus`。仓库不再依赖 LangChain4j；CI 不依赖真实 Key。
 
