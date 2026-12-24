@@ -225,6 +225,7 @@ test.describe('console smoke', () => {
   test('ask trace shows the decision and only reveals technical evidence on demand', async ({ page }) => {
     const node = { nodeId: 'ontology_align', title: '本体对齐', type: 'tool' }
     const events: Array<[string, unknown]> = [
+      ['run', { runId: 'trace-run', conversationId: 'trace-conversation' }],
       ['node_start', node],
       ['node_finish', {
         ...node, outcome: 'clarify', durationMs: 12,
