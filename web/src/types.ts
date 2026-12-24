@@ -249,7 +249,7 @@ export type AskSqlItem = {
 
 export type AskRating = 'up' | 'down'
 
-export type AskRunStatus = 'answered' | 'clarify' | 'error'
+export type AskRunStatus = 'answered' | 'clarify' | 'resumed' | 'error'
 
 /** 网关为每次问数留下的记录；评价和建议都引用它。 */
 export type AskRun = {

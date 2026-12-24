@@ -65,8 +65,22 @@ export type AskNodeRun = {
   outputParams?: AskNodeParam[]
 }
 
+export type AskClarify = {
+  action: 'select' | 'confirm' | 'revise' | 'legacy'
+  message: string
+  candidates: Array<{ name: string; label: string }>
+  definitions: string[]
+}
+
+export type AskDecision = { action: 'select'; name: string } | { action: 'confirm' }
+
 export type AskTurn = {
+  /** 原问题与本次决策分别保存，续跑不从界面文案反推请求。 */
   question: string
+  resumeRunId: string
+  selectedEntities: string[]
+  confirm: boolean
+  resumed: boolean
   /** 网关给这次问数的记录号；流一开始就下发，评价和建议靠它指回这次问数。 */
   runId: string
   conversationId: string
@@ -83,7 +97,7 @@ export type AskTurn = {
   results: unknown[]
   filterChecks: Record<string, unknown>[]
   answer: Record<string, unknown> | null
-  clarify: Record<string, unknown> | null
+  clarify: AskClarify | null
   /** DAG 各步入参/出参证据。 */
   nodeRuns: AskNodeRun[]
   error: string
@@ -134,6 +148,10 @@ export function lastStage(
 export function emptyTurn(question: string): AskTurn {
   return {
     question,
+    resumeRunId: '',
+    selectedEntities: [],
+    confirm: false,
+    resumed: false,
     runId: '',
     conversationId: '',
     rating: null,
@@ -157,13 +175,40 @@ export function emptyTurn(question: string): AskTurn {
   }
 }
 
-/** 把落库的问数记录还原成对话页上的一回合（过程轨迹不回放，只恢复问答与评价）。 */
+/** 历史和实时 SSE 共用决策字段；一个回合既可能是上一步的回复，也可能正在等待下一步。 */
+function readDecision(turn: AskTurn, data: Record<string, unknown>) {
+  turn.resumeRunId = typeof data.resumeRunId === 'string' ? data.resumeRunId : ''
+  turn.selectedEntities = strings(data.selectedEntities)
+  turn.confirm = data.confirm === true
+}
+
+export function userMessage(turn: AskTurn, previous?: AskTurn): string {
+  if (!turn.confirm && !turn.selectedEntities.length) {
+    return turn.question
+  }
+  const parent = turn.resumeRunId && previous?.runId === turn.resumeRunId ? previous : undefined
+  // 网关返回累积选择；对话里只回显这一步新增的实体。父记录缺失时保留完整上下文。
+  const labels = turn.selectedEntities
+    .filter((name) => !parent?.selectedEntities.includes(name))
+    .map((name) => parent?.clarify?.candidates.find((item) => item.name === name)?.label || name)
+  const lines = parent ? [] : [turn.question]
+  if (labels.length) {
+    lines.push(`已选择：${labels.join('、')}`)
+  }
+  if (turn.confirm) {
+    lines.push('已确认本次口径')
+  }
+  return lines.join('\n') || turn.question
+}
+
 export function turnFromRunView(view: AskRunView): AskTurn {
   const run = view.run
   const evidence = run.evidence || {}
   const turn = emptyTurn(run.question)
   turn.runId = run.id
   turn.conversationId = run.conversationId
+  readDecision(turn, evidence)
+  turn.resumed = run.status === 'resumed'
   turn.rating = view.rating
   turn.done = true
   turn.showTrace = false
@@ -193,9 +238,8 @@ export function turnFromRunView(view: AskRunView): AskTurn {
       rowCount: evidence.rowCount,
       rows: evidence.rows
     }
-  } else if (run.status === 'clarify') {
-    const clarify = evidence.clarify
-    turn.clarify = normalizeClarify(clarify)
+  } else if (run.status === 'clarify' || turn.resumed) {
+    turn.clarify = normalizeClarify(evidence.clarify)
   }
   if (Array.isArray(evidence.nodeRuns)) {
     turn.nodeRuns = evidence.nodeRuns.map((item) => {
@@ -230,8 +274,7 @@ function buildHistory(turns: AskTurn[], window = DEFAULT_HISTORY_WINDOW): ChatHi
     const reply =
       (typeof turn.answer?.answer === 'string' ? turn.answer.answer : undefined) ||
       (typeof turn.answer?.text === 'string' ? turn.answer.text : undefined) ||
-      (typeof turn.clarify?.question === 'string' ? turn.clarify.question : undefined) ||
-      (typeof turn.clarify?.message === 'string' ? turn.clarify.message : undefined)
+      turn.clarify?.message
     if (reply) {
       items.push({ role: 'assistant', content: reply })
     }
@@ -267,44 +310,41 @@ function asParams(data: unknown): AskNodeParam[] {
   return params
 }
 
-function normalizeClarify(data: unknown): Record<string, unknown> {
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()) : []
+}
+
+function normalizeClarify(data: unknown): AskClarify {
   const payload = asRecord(data)
-  const question =
+  const action = payload.action
+  const message =
     (typeof payload.message === 'string' && payload.message) ||
     (typeof payload.question === 'string' && payload.question) ||
     '需要补充信息'
-  const optionsRaw = payload.candidates ?? payload.options
-  const options: string[] = []
-  const entities: string[] = []
-  if (Array.isArray(optionsRaw)) {
-    for (const item of optionsRaw) {
-      if (typeof item === 'string') {
-        const parsed = parseEntityOption(item)
-        options.push(item)
-        entities.push(parsed)
+  const legacy = action !== 'select' && action !== 'confirm' && action !== 'revise'
+  const raw = payload.candidates ?? (legacy ? payload.options : [])
+  const candidates: AskClarify['candidates'] = []
+  if (Array.isArray(raw) && (action === 'select' || legacy)) {
+    for (const item of raw) {
+      const row = asRecord(item)
+      const name = typeof row.name === 'string' ? row.name : ''
+      // 旧文案只能回看。可提交的实体名必须来自结构化候选，不能解析显示文本。
+      if (!name.trim() && !legacy) {
         continue
       }
-      if (item && typeof item === 'object') {
-        const row = item as Record<string, unknown>
-        const name = typeof row.name === 'string' ? row.name : ''
-        const label = String(row.labelZh || row.name || row.matchedText || JSON.stringify(item))
-        const kind = typeof row.kind === 'string' ? row.kind : ''
-        options.push(kind ? `${label} (${kind})` : label)
-        entities.push(name || parseEntityOption(label))
+      const label = typeof item === 'string' ? item : String(row.labelZh || name || row.matchedText || '')
+      if (label) {
+        const detail = [label !== name && name, row.kind].filter(Boolean).join(' · ')
+        candidates.push({ name, label: detail ? `${label}（${detail}）` : label })
       }
     }
   }
-  return { ...payload, question, message: question, options, entities, candidates: optionsRaw }
-}
-
-/** 从「ParserRule(concept:解析规则)」或纯实体名里取出本体实体 id。 */
-export function parseEntityOption(raw: string): string {
-  const text = raw.trim()
-  const matched = text.match(/^([A-Za-z_][\w]*)\s*\(/)
-  if (matched) {
-    return matched[1]
+  return {
+    action: legacy ? 'legacy' : action,
+    message,
+    candidates,
+    definitions: strings(payload.definitions)
   }
-  return text
 }
 
 function normalizeAnswer(payload: Record<string, unknown>): Record<string, unknown> {
@@ -334,6 +374,7 @@ export function applyEvent(turn: AskTurn, name: string, data: unknown): void {
     case 'run':
       turn.runId = typeof payload.runId === 'string' ? payload.runId : ''
       turn.conversationId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+      readDecision(turn, payload)
       break
     case 'align':
       turn.align = payload
@@ -505,65 +546,78 @@ export function useAskStream(_appId?: Ref<string>) {
     })
   }
 
-  function onEvent(turn: AskTurn, name: string, data: unknown) {
-    applyEvent(turn, name, data)
-    scrollDown()
-  }
-
-  async function send(text?: string, selectedEntities?: string[]) {
-    const selected = (selectedEntities || []).map((item) => item.trim()).filter(Boolean)
+  async function send(text?: string) {
     const question = (text ?? draft.value).trim()
     if (!question || busy.value) {
       return
     }
-    const prior = buildHistory(turns.value)
     const conversationId = turns.value.find((turn) => turn.conversationId)?.conversationId
     draft.value = ''
-    const turnQuestion =
-      selected.length > 0 ? `${question}\n（已选本体：${selected.join('、')}）` : question
-    turns.value.push(emptyTurn(turnQuestion))
+    await request({ question, history: buildHistory(turns.value), conversationId, selectedEntities: [] })
+  }
+
+  function canResume(turn: AskTurn): boolean {
+    if (turn !== turns.value.at(-1) || busy.value || !turn.done || turn.resumed || turn.error || turn.answer) {
+      return false
+    }
+    if (!turn.runId || !turn.conversationId || !turn.question.trim()) {
+      return false
+    }
+    const clarify = turn.clarify
+    return clarify?.action === 'select'
+      ? clarify.candidates.length > 0
+      : clarify?.action === 'confirm' && clarify.definitions.length > 0
+  }
+
+  async function resolveClarify(turn: AskTurn, choice: AskDecision) {
+    if (!canResume(turn) || turn.clarify?.action !== choice.action) {
+      return
+    }
+    if (choice.action === 'select' && !turn.clarify.candidates.some((item) => item.name === choice.name)) {
+      return
+    }
+    await request({
+      question: turn.question,
+      conversationId: turn.conversationId,
+      resumeRunId: turn.runId,
+      ...(choice.action === 'select' ? { selectedEntities: [choice.name] } : { confirm: true })
+    }, turn)
+  }
+
+  async function request(body: { question: string } & Record<string, unknown>, parent?: AskTurn) {
+    const turn = emptyTurn(body.question)
+    readDecision(turn, body)
+    turns.value.push(turn)
     const live = turns.value[turns.value.length - 1]
     busy.value = true
-    controller = new AbortController()
+    const current = new AbortController()
+    controller = current
     scrollDown()
     try {
-      const body: Record<string, unknown> = {
-        question,
-        history: prior,
-        conversationId,
-        selectedEntities: selected
-      }
-      await askStream(body, (name, data) => onEvent(live, name, data), controller.signal)
+      await askStream(body, (name, data) => {
+        if (controller !== current) {
+          return
+        }
+        applyEvent(live, name, data)
+        if (name === 'run' && parent && live.resumeRunId === parent.runId) {
+          parent.resumed = true
+        }
+        scrollDown()
+      }, current.signal)
     } catch (e) {
       live.error = e instanceof Error ? e.message : String(e)
     } finally {
       live.done = true
-      busy.value = false
-      controller = null
-      if (live.answer) {
+      if (live.answer || live.clarify) {
         live.showTrace = false
       }
-      scrollDown()
+      // 切换历史后，旧请求结束不能解除新一轮的提交锁。
+      if (controller === current) {
+        busy.value = false
+        controller = null
+        scrollDown()
+      }
     }
-  }
-
-  /** 消歧选项：保留原问题 + 选定实体，从本体阶段继续，而不是把选项当新问题重跑。 */
-  async function resolveClarify(option: string, optionIndex?: number) {
-    const last = [...turns.value].reverse().find((turn) => turn.clarify)
-    if (!last) {
-      await send(option)
-      return
-    }
-    const entities = Array.isArray(last.clarify?.entities)
-      ? (last.clarify.entities as unknown[]).map((item) => String(item))
-      : []
-    const picked =
-      optionIndex != null && optionIndex >= 0 && optionIndex < entities.length
-        ? entities[optionIndex]
-        : parseEntityOption(option)
-    // 原问题在 turn.question 里可能带「已选本体」后缀；取第一行
-    const original = last.question.split('\n')[0].trim()
-    await send(original || last.question, [picked])
   }
 
   function stop() {
@@ -572,14 +626,14 @@ export function useAskStream(_appId?: Ref<string>) {
 
   function clearTurns() {
     controller?.abort()
+    busy.value = false
+    controller = null
     turns.value = []
   }
 
   /** 用一段已落库的对话替换当前回合，之后追问会带上同一 conversationId。 */
   function restoreConversation(views: AskRunView[]) {
-    controller?.abort()
-    busy.value = false
-    controller = null
+    clearTurns()
     turns.value = views.map(turnFromRunView)
     scrollDown()
   }
@@ -599,6 +653,7 @@ export function useAskStream(_appId?: Ref<string>) {
     busy,
     scroller,
     send,
+    canResume,
     resolveClarify,
     stop,
     clearTurns,

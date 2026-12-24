@@ -89,6 +89,7 @@ function formatTime(ms: number) {
 const STATUS_HINT: Record<string, string> = {
   answered: '',
   clarify: '待澄清',
+  resumed: '已处理',
   error: '出错'
 }
 

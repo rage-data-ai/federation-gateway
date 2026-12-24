@@ -30,6 +30,7 @@ export const DISPOSITION_LABEL: Record<AskSuggestionDisposition, string> = {
 export const RUN_STATUS_LABEL: Record<string, string> = {
   answered: '已回答',
   clarify: '反问澄清',
+  resumed: '已处理澄清',
   error: '失败'
 }
 
