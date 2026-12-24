@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyDiffService;
@@ -52,6 +52,7 @@ public class OntologyController {
     private final OntologyQueryBuilderService queryBuilderService;
     private final OntologyNlQueryService nlQueryService;
     private final com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml;
+    private final com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlFileStore r2rmlFiles;
 
     public OntologyController(
             OntologyRepository repository,
@@ -62,7 +63,8 @@ public class OntologyController {
             OntologyQueryService queryService,
             OntologyQueryBuilderService queryBuilderService,
             OntologyNlQueryService nlQueryService,
-            com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml) {
+            com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlOntologyService r2rml,
+            com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlFileStore r2rmlFiles) {
         this.repository = repository;
         this.store = store;
         this.versions = versions;
@@ -72,6 +74,7 @@ public class OntologyController {
         this.queryBuilderService = queryBuilderService;
         this.nlQueryService = nlQueryService;
         this.r2rml = r2rml;
+        this.r2rmlFiles = r2rmlFiles;
     }
 
     @GetMapping
@@ -141,6 +144,16 @@ public class OntologyController {
         return r2rml.importMapping(body);
     }
 
+    @GetMapping("/r2rml")
+    public java.util.List<com.cmcc.cmdevops.security.federation.ontology.r2rml.R2rmlFileStore.SavedMapping> listR2rml() {
+        return r2rmlFiles.list();
+    }
+
+    @GetMapping("/r2rml/{id:.+}")
+    public ResponseEntity<String> downloadR2rml(@PathVariable("id") String id) {
+        return ResponseEntity.ok().contentType(TURTLE).body(r2rmlFiles.read(id));
+    }
+
     @RequireRole(GatewayRole.ADMIN)
     @PostMapping("/embeddings/rebuild-milvus")
     public Map<String, Object> rebuildMilvus() {
@@ -192,6 +205,30 @@ public class OntologyController {
         return repository.snapshot();
     }
 
+    /** 把未分主题域里的类归入一个名字，请求体 {"name": "新名字"} */
+    @RequireRole(GatewayRole.ADMIN)
+    @PutMapping("/subjects")
+    public Snapshot assignUnassignedSubject(@RequestBody Map<String, String> body) {
+        repository.renameSubject("", body.get("name"));
+        return repository.snapshot();
+    }
+
+    /** 删除整个主题域及其类、属性、关系、码值和公理。 */
+    @RequireRole(GatewayRole.ADMIN)
+    @DeleteMapping("/subjects/{name}")
+    public Snapshot deleteSubject(@PathVariable("name") String name) {
+        repository.deleteSubject(name);
+        return repository.snapshot();
+    }
+
+    /** 删除未分主题域里的类和残留实体。 */
+    @RequireRole(GatewayRole.ADMIN)
+    @DeleteMapping("/subjects")
+    public Snapshot deleteUnassignedSubject() {
+        repository.deleteSubject("");
+        return repository.snapshot();
+    }
+
     @RequireRole(GatewayRole.ADMIN)
     @PutMapping("/attributes/{name}")
     public Snapshot saveAttribute(@PathVariable("name") String name, @RequestBody Attribute body) {
@@ -218,15 +255,15 @@ public class OntologyController {
     }
 
     @RequireRole(GatewayRole.ADMIN)
-    @PutMapping("/defined/{name}")
-    public Snapshot saveDefined(@PathVariable("name") String name, @RequestBody DefinedConcept body) {
-        repository.saveDefinedConcept(new DefinedConcept(name, body.labelZh(), body.labelEn(), body.aliases(),
+    @PutMapping("/axioms/{name}")
+    public Snapshot saveAxiom(@PathVariable("name") String name, @RequestBody Axiom body) {
+        repository.saveAxiom(new Axiom(name, body.labelZh(), body.labelEn(), body.aliases(),
                 body.comment(), body.base(), body.conditions(), body.definitionText(), body.sqlExpression(),
                 body.certified()));
         return repository.snapshot();
     }
 
-    /** 审定概念或派生概念：body {"certified": true|false} */
+    /** 审定概念或公理：body {"certified": true|false} */
     @RequireRole(GatewayRole.ADMIN)
     @PutMapping("/{name}/certified")
     public Snapshot certify(@PathVariable("name") String name, @RequestBody Map<String, Object> body) {

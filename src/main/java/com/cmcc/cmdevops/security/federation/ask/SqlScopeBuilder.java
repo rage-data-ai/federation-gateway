@@ -8,7 +8,7 @@ import java.util.Set;
 
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
-import com.cmcc.cmdevops.security.federation.ask.OntologyTools.DefinedView;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
 import com.cmcc.cmdevops.security.federation.ask.SqlGuard.Scope;
 
 /**
@@ -40,7 +40,7 @@ public final class SqlScopeBuilder {
                     : concept.table();
             add(tables, largeTables, table, concept.timeColumn(), concept.largeTable());
         }
-        for (DefinedView defined : context.definedConcepts()) {
+        for (AxiomView defined : context.axioms()) {
             add(tables, largeTables, defined.baseTable(), null, false);
         }
         return new Scope(Set.copyOf(tables), Map.copyOf(largeTables));

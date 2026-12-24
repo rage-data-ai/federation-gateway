@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, inject, onActivated, ref, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onActivated, ref, watch, type Ref } from 'vue'
 import {
   createOntologyVersion,
   getOntology,
   getOntologyHealth,
   getOntologyTurtle,
   generateOntologyR2rml,
+  getOntologyR2rml,
   getOntologyVersionDiff,
   importOntologyR2rml,
+  listOntologyR2rml,
+  type OntologyR2rmlFile,
   listCatalogs,
   listMetadata,
   listOntologyVersions,
   llmConfig,
+  deleteSubject,
   renameSubject,
   restoreOntologyVersion,
   type OntologyDiffReport,
@@ -21,6 +25,7 @@ import {
 import OntologyGraph from './OntologyGraph.vue'
 import { useFocusTrap } from './composables/useFocusTrap'
 import { KINDS, OPERATORS, useOntologyEditor, type KindKey } from './composables/useOntologyEditor'
+import { conceptIndex, conceptName, findConcept } from './ontologyRef'
 import type { CatalogRecord, LlmConfig, MetadataTable, OntologyBundle, OntologyEntity } from './types'
 import { emptyOntology, errMessage } from './types'
 
@@ -81,6 +86,20 @@ type TreeRow = {
 
 type SubjectTab = { name: string; label: string; count: number }
 type RenameState = { from: string; to: string; error: string }
+type SubjectDeleteCounts = {
+  concepts: number
+  attributes: number
+  codes: number
+  relations: number
+  defined: number
+}
+type SubjectDeleteState = {
+  name: string
+  label: string
+  counts: SubjectDeleteCounts
+  error: string
+  busy: boolean
+}
 
 const tables = ref<MetadataTable[]>([])
 
@@ -98,7 +117,7 @@ const subject = ref('')
 const UNASSIGNED = '未分主题域'
 const subjectOf = (concept: OntologyEntity) => (concept.subject || '').trim()
 
-/** 只留一个主题域的概念，以及跟随它们的属性、关系、码值和派生概念。没有归属的实体算在未分主题域里。 */
+/** 只留一个主题域的概念，以及跟随它们的属性、关系、码值和公理。没有归属的实体算在未分主题域里。 */
 function scopeTo(data: OntologyBundle, name: string): OntologyBundle {
   const all = new Set(data.concepts.map((c) => c.name))
   const mine = new Set(data.concepts.filter((c) => subjectOf(c) === name).map((c) => c.name))
@@ -108,7 +127,9 @@ function scopeTo(data: OntologyBundle, name: string): OntologyBundle {
   const stray = (owner: string) => name === '' && !all.has(owner) && !allIris.has(owner)
   const attributes = data.attributes.filter((a) => owns(a.domain || '') || stray(a.domain || ''))
   const ownedLists = new Set(
-    data.attributes.filter((a) => all.has(a.domain || '') && a.codeList).map((a) => a.codeList as string)
+    data.attributes
+      .filter((a) => (all.has(a.domain || '') || allIris.has(a.domain || '')) && a.codeList)
+      .map((a) => a.codeList as string)
   )
   const lists = new Set(attributes.filter((a) => a.codeList).map((a) => a.codeList as string))
   return {
@@ -120,7 +141,7 @@ function scopeTo(data: OntologyBundle, name: string): OntologyBundle {
         (name === '' && !all.has(r.domain || '') && !all.has(r.range || '') && !allIris.has(r.domain || '') && !allIris.has(r.range || ''))
     ),
     codes: data.codes.filter((c) => lists.has(c.codeList || '') || (name === '' && !ownedLists.has(c.codeList || ''))),
-    definedConcepts: data.definedConcepts.filter((d) => owns(d.base || '') || stray(d.base || ''))
+    axioms: data.axioms.filter((d) => owns(d.base || '') || stray(d.base || ''))
   }
 }
 
@@ -132,7 +153,7 @@ const subjects = computed(() => {
   const named = [...counts.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh'))
   const list: SubjectTab[] = named.map((name) => ({ name, label: name, count: counts.get(name) || 0 }))
   const loose = scopeTo(everything.value, '')
-  if (counts.has('') || loose.attributes.length || loose.relations.length || loose.codes.length || loose.definedConcepts.length) {
+  if (counts.has('') || loose.attributes.length || loose.relations.length || loose.codes.length || loose.axioms.length) {
     list.push({ name: '', label: UNASSIGNED, count: counts.get('') || 0 })
   }
   return list
@@ -144,6 +165,8 @@ const query = ref('')
 const llm = ref<LlmConfig | null>(null)
 const fresh = ref<string[]>([])
 const renaming = ref<RenameState | null>(null)
+const pendingSubjectDelete = ref<SubjectDeleteState | null>(null)
+const subjectNotice = ref('')
 const turtle = ref('')
 const versionsOpen = ref(false)
 const versions = ref<OntologyVersionInfo[]>([])
@@ -159,17 +182,22 @@ const r2rmlMode = ref<'generate' | 'import'>('generate')
 const r2rmlCatalog = ref('')
 const r2rmlSchema = ref('')
 const r2rmlTables = ref<string[]>([])
+const r2rmlTableQuery = ref('')
 const r2rmlText = ref('')
 const r2rmlConflict = ref('skip')
+const r2rmlSubject = ref('')
 const r2rmlBusy = ref(false)
 const r2rmlNote = ref('')
 const r2rmlDiff = ref<Array<Record<string, unknown>>>([])
 const r2rmlOut = ref('')
+const r2rmlSavedFile = ref('')
+const r2rmlFiles = ref<OntologyR2rmlFile[]>([])
 const r2rmlDialog = ref<HTMLElement | null>(null)
 const openNodes = ref(new Set<string>())
 
 const deleteDialog = ref<HTMLElement | null>(null)
 const renameDialog = ref<HTMLElement | null>(null)
+const subjectDeleteDialog = ref<HTMLElement | null>(null)
 const versionsDialog = ref<HTMLElement | null>(null)
 const healthDialog = ref<HTMLElement | null>(null)
 const turtleDialog = ref<HTMLElement | null>(null)
@@ -213,12 +241,18 @@ const {
 
 const deleteOpen = computed(() => pendingDelete.value != null)
 const renameOpen = computed(() => renaming.value != null)
+const subjectDeleteOpen = computed(() => pendingSubjectDelete.value != null)
 const turtleOpen = computed(() => !!turtle.value)
 useFocusTrap(deleteOpen, deleteDialog, () => {
   pendingDelete.value = null
 })
 useFocusTrap(renameOpen, renameDialog, () => {
   renaming.value = null
+})
+useFocusTrap(subjectDeleteOpen, subjectDeleteDialog, () => {
+  if (!pendingSubjectDelete.value?.busy) {
+    pendingSubjectDelete.value = null
+  }
 })
 useFocusTrap(versionsOpen, versionsDialog, () => {
   closeVersions()
@@ -238,15 +272,90 @@ const metadataChoices = computed(() => {
   const schemas = [
     ...new Set(tables.value.filter((item) => !r2rmlCatalog.value || item.catalog === r2rmlCatalog.value).map((item) => item.schema))
   ].sort()
-  const names = tables.value
-    .filter(
-      (item) =>
-        (!r2rmlCatalog.value || item.catalog === r2rmlCatalog.value) &&
-        (!r2rmlSchema.value || item.schema === r2rmlSchema.value)
-    )
-    .map((item) => item.table)
-  return { catalogs, schemas, names }
+  const scoped = tables.value.filter(
+    (item) =>
+      (!r2rmlCatalog.value || item.catalog === r2rmlCatalog.value) &&
+      (!r2rmlSchema.value || item.schema === r2rmlSchema.value)
+  )
+  const names = scoped.map((item) => item.table)
+  return { catalogs, schemas, names, tables: scoped }
 })
+
+const r2rmlTableChoices = computed(() => {
+  const query = r2rmlTableQuery.value.trim().toLowerCase()
+  const selected = new Set(r2rmlTables.value)
+  return metadataChoices.value.tables
+    .filter((item) => !query || item.table.toLowerCase().includes(query))
+    .map((item) => ({
+      name: item.table,
+      columns: item.columns?.length || 0,
+      checked: selected.has(item.table)
+    }))
+})
+
+const r2rmlCanGenerate = computed(
+  () =>
+    !!r2rmlCatalog.value &&
+    !!r2rmlSchema.value &&
+    (r2rmlMode.value !== 'generate' || (r2rmlTables.value.length > 0 && !!r2rmlSubject.value.trim()))
+)
+
+function selectAllR2rmlTables() {
+  const names = new Set(r2rmlTables.value)
+  for (const item of r2rmlTableChoices.value) {
+    names.add(item.name)
+  }
+  r2rmlTables.value = [...names]
+}
+
+function clearR2rmlTables() {
+  r2rmlTables.value = []
+}
+
+function toggleR2rmlTable(name: string, checked: boolean) {
+  if (checked) {
+    if (!r2rmlTables.value.includes(name)) {
+      r2rmlTables.value = [...r2rmlTables.value, name]
+    }
+    return
+  }
+  r2rmlTables.value = r2rmlTables.value.filter((item) => item !== name)
+}
+
+function downloadText(fileName: string, text: string) {
+  const blob = new Blob([text], { type: 'text/turtle;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+async function refreshR2rmlFiles() {
+  try {
+    r2rmlFiles.value = await listOntologyR2rml()
+  } catch {
+    r2rmlFiles.value = []
+  }
+}
+
+async function downloadSavedR2rml(file: OntologyR2rmlFile) {
+  try {
+    const text = await getOntologyR2rml(file.id)
+    downloadText(file.fileName || `${file.id}.ttl`, text)
+  } catch (e) {
+    r2rmlNote.value = errMessage(e)
+  }
+}
+
+function downloadCurrentR2rml() {
+  if (!r2rmlOut.value) {
+    return
+  }
+  const stamp = r2rmlSavedFile.value || `${r2rmlCatalog.value || 'mapping'}.${r2rmlSchema.value || 'ttl'}.ttl`
+  downloadText(stamp.endsWith('.ttl') ? stamp : `${stamp}.ttl`, r2rmlOut.value)
+}
 
 function openR2rml(mode: 'generate' | 'import') {
   r2rmlMode.value = mode
@@ -254,11 +363,40 @@ function openR2rml(mode: 'generate' | 'import') {
   r2rmlNote.value = ''
   r2rmlDiff.value = []
   r2rmlOut.value = ''
+  r2rmlSavedFile.value = ''
+  r2rmlTableQuery.value = ''
+  if (!r2rmlCatalog.value && metadataChoices.value.catalogs.length) {
+    r2rmlCatalog.value =
+      metadataChoices.value.catalogs.find((name) => name.toLowerCase().includes('mysql')) ||
+      metadataChoices.value.catalogs[0]!
+  }
+  if (!r2rmlSchema.value && metadataChoices.value.schemas.length) {
+    r2rmlSchema.value = metadataChoices.value.schemas.includes('tsoc')
+      ? 'tsoc'
+      : metadataChoices.value.schemas[0]!
+  }
+  r2rmlTables.value = [...metadataChoices.value.names]
+  r2rmlSubject.value = subject.value || r2rmlSchema.value || ''
+  void refreshR2rmlFiles()
 }
+
+watch([r2rmlCatalog, r2rmlSchema], () => {
+  if (!r2rmlOpen.value || r2rmlMode.value !== 'generate') {
+    return
+  }
+  if (r2rmlSchema.value && !metadataChoices.value.schemas.includes(r2rmlSchema.value)) {
+    r2rmlSchema.value = metadataChoices.value.schemas.includes('tsoc')
+      ? 'tsoc'
+      : metadataChoices.value.schemas[0] || ''
+  }
+  r2rmlTables.value = [...metadataChoices.value.names]
+  r2rmlTableQuery.value = ''
+})
 
 async function runR2rml(dryRun = false) {
   r2rmlBusy.value = true
   r2rmlNote.value = ''
+  r2rmlSavedFile.value = ''
   try {
     const result =
       r2rmlMode.value === 'generate'
@@ -267,7 +405,8 @@ async function runR2rml(dryRun = false) {
             schema: r2rmlSchema.value,
             tables: r2rmlTables.value,
             onConflict: r2rmlConflict.value,
-            dryRun
+            dryRun,
+            subject: r2rmlSubject.value.trim() || undefined
           })
         : await importOntologyR2rml({
             r2rml: r2rmlText.value,
@@ -277,9 +416,14 @@ async function runR2rml(dryRun = false) {
           })
     r2rmlOut.value = result.r2rml || ''
     r2rmlDiff.value = result.diff?.items || []
-    r2rmlNote.value = dryRun ? '已生成 R2RML（未写入）' : '已写入 TBox 并同步向量'
+    r2rmlSavedFile.value = result.savedFile || ''
+    r2rmlNote.value = dryRun
+      ? '已生成 R2RML（未写入）'
+      : result.savedFile
+        ? `已写入 TBox，并保存 ${result.savedFile}`
+        : '已写入 TBox 并同步向量'
     if (!dryRun) {
-      await load()
+      await Promise.all([load(), refreshR2rmlFiles()])
     }
   } catch (e) {
     r2rmlNote.value = errMessage(e)
@@ -298,17 +442,28 @@ async function load() {
 }
 
 
+const subjectReady = ref(false)
 watch(
   subjects,
   (list) => {
-    if (list.length && !list.some((item) => item.name === subject.value)) {
-      subject.value = list[0]!.name
+    if (!list.length) {
+      return
+    }
+    const named = list.find((item) => item.name)
+    if (!subjectReady.value) {
+      subject.value = named?.name ?? list[0]!.name
+      subjectReady.value = true
+      return
+    }
+    if (!list.some((item) => item.name === subject.value)) {
+      subject.value = named?.name ?? list[0]!.name
     }
   },
   { immediate: true }
 )
 watch(subject, () => {
   selected.value = null
+  subjectNotice.value = ''
 })
 
 function groupBy<T>(items: T[] | undefined, key: (item: T) => string): Map<string, T[]> {
@@ -375,7 +530,7 @@ const flatPanelTree = computed((): TreeRow[] => {
   return rows
 })
 
-/** 概念下挂属性、关系、派生概念和子概念，属性下挂码值；挂不上的放进"未归属"。全貌用。 */
+/** 概念下挂属性、关系、公理和子概念，属性下挂码值；挂不上的放进"未归属"。全貌用。 */
 const tree = computed(() => {
   if (panelKind.value) {
     return flatPanelTree.value
@@ -389,14 +544,16 @@ const tree = computed(() => {
     (item.aliases || []).some((a) => a.toLowerCase().includes(q)) ||
     (item.value != null && String(item.value).toLowerCase() === q)
   const conceptSet = new Set(s.concepts.map((c) => c.name))
-  const attrsOf = groupBy(s.attributes, (a) => a.domain || '')
+  const index = conceptIndex(s.concepts)
+  const owner = (key?: string) => conceptName(index, key)
+  const attrsOf = groupBy(s.attributes, (a) => owner(a.domain))
   const codesOf = groupBy(s.codes, (c) => c.codeList || '')
-  const outOf = groupBy(s.relations, (r) => r.domain || '')
-  const inOf = groupBy(s.relations, (r) => r.range || '')
-  const definedOf = groupBy(s.definedConcepts, (d) => d.base || '')
+  const outOf = groupBy(s.relations, (r) => owner(r.domain))
+  const inOf = groupBy(s.relations, (r) => owner(r.range))
+  const definedOf = groupBy(s.axioms, (d) => owner(d.base))
   const childrenOf = groupBy(
-    s.concepts.filter((c) => c.parent && conceptSet.has(c.parent)),
-    (c) => c.parent || ''
+    s.concepts.filter((c) => c.parent && conceptSet.has(owner(c.parent))),
+    (c) => owner(c.parent)
   )
   const codesFor = (attribute: OntologyEntity) => (attribute.codeList ? codesOf.get(attribute.codeList) || [] : [])
   const isOpen = (key: string) => !!q || openNodes.value.has(key)
@@ -426,7 +583,7 @@ const tree = computed(() => {
     const attrs = attrsOf.get(concept.name) || []
     const relations = [
       ...(outOf.get(concept.name) || []).map((r) => ({ r, out: true })),
-      ...(inOf.get(concept.name) || []).filter((r) => r.domain !== concept.name).map((r) => ({ r, out: false }))
+      ...(inOf.get(concept.name) || []).filter((r) => owner(r.domain) !== concept.name).map((r) => ({ r, out: false }))
     ]
     const defined = definedOf.get(concept.name) || []
     const children = childrenOf.get(concept.name) || []
@@ -488,7 +645,7 @@ const tree = computed(() => {
         type: 'section',
         key: `${key}:defs`,
         depth: depth + 1,
-        label: '派生概念',
+        label: '公理',
         count: defined.length,
         add: { kind: 'defined', preset: { base: concept.name } }
       })
@@ -510,18 +667,18 @@ const tree = computed(() => {
       }
     }
   }
-  s.concepts.filter((c) => !c.parent || !conceptSet.has(c.parent)).forEach((c) => visit(c, 0))
+  s.concepts.filter((c) => !c.parent || !conceptSet.has(owner(c.parent))).forEach((c) => visit(c, 0))
 
   const ownedLists = new Set(
-    s.attributes.filter((a) => conceptSet.has(a.domain || '') && a.codeList).map((a) => a.codeList as string)
+    s.attributes.filter((a) => conceptSet.has(owner(a.domain)) && a.codeList).map((a) => a.codeList as string)
   )
   const orphans: Array<{ kind: KindKey; item: OntologyEntity; out?: boolean }> = [
-    ...s.attributes.filter((a) => !conceptSet.has(a.domain || '')).map((item) => ({ kind: 'attribute' as const, item })),
+    ...s.attributes.filter((a) => !conceptSet.has(owner(a.domain))).map((item) => ({ kind: 'attribute' as const, item })),
     ...s.relations
-      .filter((r) => !conceptSet.has(r.domain || '') && !conceptSet.has(r.range || ''))
+      .filter((r) => !conceptSet.has(owner(r.domain)) && !conceptSet.has(owner(r.range)))
       .map((item) => ({ kind: 'relation' as const, item, out: true })),
     ...s.codes.filter((c) => !ownedLists.has(c.codeList || '')).map((item) => ({ kind: 'code' as const, item })),
-    ...s.definedConcepts.filter((d) => !conceptSet.has(d.base || '')).map((item) => ({ kind: 'defined' as const, item }))
+    ...s.axioms.filter((d) => !conceptSet.has(owner(d.base))).map((item) => ({ kind: 'defined' as const, item }))
   ].filter(({ item }) => hit(item))
   if (orphans.length) {
     rows.push({
@@ -561,7 +718,7 @@ function rowSub(row: TreeRow) {
       return `取值 ${item.value}`
     case 'relation': {
       const other = row.out ? item.range : item.domain
-      const label = snapshot.value.concepts.find((c) => c.name === other)?.labelZh || other || '?'
+      const label = findConcept(snapshot.value.concepts, other)?.labelZh || other || '?'
       const join = item.joinFrom && item.joinTo ? `  ${item.joinFrom} = ${item.joinTo}` : ''
       return `${row.out ? '→' : '←'} ${label}${join}`
     }
@@ -586,12 +743,12 @@ function revealInTree(kindKey: string, item: OntologyEntity) {
   const s = snapshot.value
   const next = new Set(openNodes.value)
   const addConcept = (name?: string) => {
-    let current = s.concepts.find((c) => c.name === name)
+    let current = findConcept(s.concepts, name)
     const seen = new Set<string>()
     while (current && !seen.has(current.name)) {
       seen.add(current.name)
       next.add(`c:${current.name}`)
-      current = s.concepts.find((c) => c.name === current!.parent)
+      current = findConcept(s.concepts, current.parent)
     }
   }
   if (kindKey === 'concept') {
@@ -674,6 +831,50 @@ async function confirmRename() {
   } catch (e) {
     if (renaming.value) {
       renaming.value.error = errMessage(e)
+    }
+  }
+}
+
+function subjectDeleteSummary(counts: SubjectDeleteCounts): string {
+  return `将删除 ${counts.concepts} 个类、${counts.attributes} 个属性、${counts.codes} 个码值、${counts.relations} 条关系、${counts.defined} 条公理。`
+}
+
+function openDeleteSubject(item: SubjectTab) {
+  const scoped = scopeTo(everything.value, item.name)
+  subject.value = item.name
+  pendingSubjectDelete.value = {
+    name: item.name,
+    label: item.label,
+    counts: {
+      concepts: scoped.concepts.length,
+      attributes: scoped.attributes.length,
+      codes: scoped.codes.length,
+      relations: scoped.relations.length,
+      defined: scoped.axioms.length
+    },
+    error: '',
+    busy: false
+  }
+}
+
+async function confirmDeleteSubject() {
+  if (!pendingSubjectDelete.value || pendingSubjectDelete.value.busy) {
+    return
+  }
+  const { name, label } = pendingSubjectDelete.value
+  pendingSubjectDelete.value.busy = true
+  pendingSubjectDelete.value.error = ''
+  try {
+    everything.value = await deleteSubject(name)
+    pendingSubjectDelete.value = null
+    selected.value = null
+    error.value = ''
+    await nextTick()
+    subjectNotice.value = `已删除主题域 ${label}`
+  } catch (e) {
+    if (pendingSubjectDelete.value) {
+      pendingSubjectDelete.value.busy = false
+      pendingSubjectDelete.value.error = errMessage(e)
     }
   }
 }
@@ -820,19 +1021,31 @@ function ensureConditions() {
       </div>
     </header>
 
-    <nav v-if="subjects.length" class="subjects" aria-label="主题域">
-      <span class="subjects-title">主题域</span>
-      <button
+    <nav v-if="subjects.length || subjectNotice" class="subjects" aria-label="主题域">
+      <span v-if="subjects.length" class="subjects-title">主题域</span>
+      <div
         v-for="item in subjects"
         :key="item.name"
-        type="button"
         class="subject-tab"
         :class="{ on: item.name === subject }"
-        :aria-pressed="item.name === subject"
-        @click="subject = item.name"
-      >{{ item.label }} <em>{{ item.count }}</em></button>
-      <button v-if="subject" class="link" type="button" @click="openRename">重命名</button>
-      <span class="subjects-note">只有同一主题域里的概念能建立关系、共用码值和派生概念</span>
+      >
+        <button
+          type="button"
+          class="subject-pick"
+          :aria-pressed="item.name === subject"
+          @click="subject = item.name"
+        >{{ item.label }} <em>{{ item.count }}</em></button>
+        <button
+          class="icon sm danger ghost subject-delete"
+          type="button"
+          :title="`删除主题域 ${item.label}`"
+          :aria-label="`删除主题域 ${item.label}`"
+          @click="openDeleteSubject(item)"
+        >✕</button>
+      </div>
+      <button v-if="subjects.length" class="link" type="button" @click="openRename">{{ subject ? '重命名' : '归入主题域' }}</button>
+      <span v-if="subjectNotice" class="ok">{{ subjectNotice }}</span>
+      <span v-else-if="subjects.length" class="subjects-note">只有同一主题域里的概念能建立关系、共用码值和公理</span>
     </nav>
 
     <div class="onto-body" :class="{ editing: !!selected }">
@@ -841,7 +1054,7 @@ function ensureConditions() {
         <input v-model="query" type="search" placeholder="搜索名称、中文名、别名或码值" />
         <div class="list-actions">
           <button type="button" @click="createKind('concept')">＋ 概念</button>
-          <button type="button" @click="createKind('defined')">＋ 派生概念</button>
+          <button type="button" @click="createKind('defined')">＋ 公理</button>
         </div>
       </div>
       <p v-if="error && !selected" class="err pad">{{ error }}</p>
@@ -1038,18 +1251,42 @@ function ensureConditions() {
         aria-labelledby="rename-title"
         @submit.prevent="confirmRename"
       >
-        <h3 id="rename-title">重命名主题域</h3>
+        <h3 id="rename-title">{{ renaming.from ? '重命名主题域' : '归入主题域' }}</h3>
         <label>
           新名字
           <input v-model="renaming.to" required />
         </label>
-        <p class="hint">填成另一个已有主题域的名字，两个主题域会合并。</p>
+        <p class="hint">{{ renaming.from ? '填成另一个已有主题域的名字，两个主题域会合并。' : '未分主题域里的类会全部归入这个名字。' }}</p>
         <p v-if="renaming.error" class="err">{{ renaming.error }}</p>
         <div class="actions">
           <button type="button" @click="renaming = null">取消</button>
           <button class="primary" type="submit">保存</button>
         </div>
       </form>
+    </div>
+
+    <div
+      v-if="pendingSubjectDelete"
+      class="mask"
+      @click.self="!pendingSubjectDelete.busy && (pendingSubjectDelete = null)"
+    >
+      <div
+        ref="subjectDeleteDialog"
+        class="dialog confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="subject-delete-title"
+      >
+        <h3 id="subject-delete-title">删除主题域 {{ pendingSubjectDelete.label }}？</h3>
+        <p>{{ subjectDeleteSummary(pendingSubjectDelete.counts) }}删除后不可恢复。</p>
+        <p v-if="pendingSubjectDelete.error" class="err">{{ pendingSubjectDelete.error }}</p>
+        <div class="actions">
+          <button type="button" :disabled="pendingSubjectDelete.busy" @click="pendingSubjectDelete = null">取消</button>
+          <button class="danger" type="button" :disabled="pendingSubjectDelete.busy" @click="confirmDeleteSubject">
+            {{ pendingSubjectDelete.busy ? '删除中…' : '删除' }}
+          </button>
+        </div>
+      </div>
     </div>
 
 
@@ -1062,27 +1299,54 @@ function ensureConditions() {
         aria-labelledby="r2rml-title"
       >
         <h3 id="r2rml-title">{{ r2rmlMode === 'generate' ? '从元数据生成 OWL TBox' : '导入 R2RML' }}</h3>
-        <p class="hint">直接映射或上传的 R2RML 推出类、数据属性、对象属性，并投影 fed: 映射注解。R2RML 原文不保存。</p>
-        <label>
-          catalog
-          <select v-model="r2rmlCatalog">
-            <option value="">请选择</option>
-            <option v-for="item in metadataChoices.catalogs" :key="item" :value="item">{{ item }}</option>
-          </select>
-        </label>
-        <label>
-          schema
-          <select v-model="r2rmlSchema">
-            <option value="">请选择</option>
-            <option v-for="item in metadataChoices.schemas" :key="item" :value="item">{{ item }}</option>
-          </select>
-        </label>
+        <p class="hint">直接映射或上传的 R2RML 推出类、属性、同名/同义列关系、码值和公理。写入成功后会保存 R2RML 文件。公理来自标志列、布尔/tinyint 列，以及 type/status/code 这类低基数列。</p>
+        <div class="pair">
+          <label>
+            catalog
+            <select v-model="r2rmlCatalog">
+              <option value="">请选择</option>
+              <option v-for="item in metadataChoices.catalogs" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </label>
+          <label>
+            schema
+            <select v-model="r2rmlSchema">
+              <option value="">请选择</option>
+              <option v-for="item in metadataChoices.schemas" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </label>
+        </div>
         <label v-if="r2rmlMode === 'generate'">
-          表（不选则该 schema 下全部已采集表）
-          <select v-model="r2rmlTables" multiple size="6">
-            <option v-for="item in metadataChoices.names" :key="item" :value="item">{{ item }}</option>
-          </select>
+          主题域
+          <input v-model="r2rmlSubject" list="onto-subjects" placeholder="例如 安全日志" required />
         </label>
+        <div v-if="r2rmlMode === 'generate'" class="table-pick">
+          <div class="table-pick-head">
+            <strong>选择表</strong>
+            <span>已选 {{ r2rmlTables.length }} / {{ metadataChoices.names.length }}</span>
+          </div>
+          <div class="table-pick-tools">
+            <input v-model="r2rmlTableQuery" type="search" placeholder="搜索表名" />
+            <button type="button" @click="selectAllR2rmlTables">全选当前</button>
+            <button type="button" @click="clearR2rmlTables">清空</button>
+          </div>
+          <div v-if="!r2rmlCatalog || !r2rmlSchema" class="hint pad">先选 catalog 和 schema。</div>
+          <div v-else-if="!metadataChoices.names.length" class="hint pad">这个 schema 还没有已采集的表。</div>
+          <div v-else-if="!r2rmlTableChoices.length" class="hint pad">没有匹配「{{ r2rmlTableQuery }}」的表。</div>
+          <ul v-else class="table-pick-list">
+            <li v-for="item in r2rmlTableChoices" :key="item.name">
+              <label>
+                <input
+                  type="checkbox"
+                  :checked="item.checked"
+                  @change="toggleR2rmlTable(item.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <span>{{ item.name }}</span>
+                <small>{{ item.columns }} 列</small>
+              </label>
+            </li>
+          </ul>
+        </div>
         <label v-else>
           R2RML（Turtle）
           <textarea v-model="r2rmlText" rows="10" placeholder="粘贴 R2RML，或选择文件"></textarea>
@@ -1111,11 +1375,41 @@ function ensureConditions() {
             {{ item.op }} {{ item.table || '' }} {{ item.iri || '' }} {{ item.reason || '' }}
           </li>
         </ul>
-        <pre v-if="r2rmlOut" class="turtle">{{ r2rmlOut }}</pre>
+        <div v-if="r2rmlOut" class="r2rml-out">
+          <div class="table-pick-head">
+            <strong>R2RML</strong>
+            <button type="button" @click="downloadCurrentR2rml">下载当前结果</button>
+          </div>
+          <pre class="turtle">{{ r2rmlOut }}</pre>
+        </div>
+        <div v-if="r2rmlFiles.length" class="r2rml-saved">
+          <div class="table-pick-head">
+            <strong>已保存的 R2RML</strong>
+            <span>{{ r2rmlFiles.length }} 个文件</span>
+          </div>
+          <ul class="table-pick-list saved">
+            <li v-for="file in r2rmlFiles" :key="file.id">
+              <span>{{ file.fileName }}</span>
+              <button type="button" @click="downloadSavedR2rml(file)">下载</button>
+            </li>
+          </ul>
+        </div>
         <div class="actions">
           <button type="button" @click="r2rmlOpen = false">关闭</button>
-          <button v-if="r2rmlMode === 'generate'" type="button" :disabled="r2rmlBusy" @click="runR2rml(true)">仅生成 R2RML</button>
-          <button class="primary" type="button" :disabled="r2rmlBusy" @click="runR2rml(false)">
+          <button
+            v-if="r2rmlMode === 'generate'"
+            type="button"
+            :disabled="r2rmlBusy || !r2rmlCanGenerate"
+            @click="runR2rml(true)"
+          >
+            仅生成 R2RML
+          </button>
+          <button
+            class="primary"
+            type="button"
+            :disabled="r2rmlBusy || (r2rmlMode === 'generate' ? !r2rmlCanGenerate : !r2rmlText.trim())"
+            @click="runR2rml(false)"
+          >
             {{ r2rmlMode === 'generate' ? '生成并写入' : '导入并写入' }}
           </button>
         </div>
@@ -1190,7 +1484,7 @@ function ensureConditions() {
             <div>
               <strong>{{ item.id }}</strong>
               <span class="hint">
-                {{ item.note || '' }} · 概念 {{ item.concepts ?? 0 }} / 属性 {{ item.attributes ?? 0 }} / 派生 {{ item.definedConcepts ?? 0 }}
+                {{ item.note || '' }} · 概念 {{ item.concepts ?? 0 }} / 属性 {{ item.attributes ?? 0 }} / 公理 {{ item.axioms ?? 0 }}
               </span>
             </div>
             <div class="version-actions">
@@ -1373,22 +1667,46 @@ function ensureConditions() {
 }
 
 .subject-tab {
-  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 3px 1px 2px;
+  border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 13px;
+  background: var(--panel-2);
 }
 
 .subject-tab.on {
   border-color: var(--accent);
   background: var(--panel-2);
+}
+
+.subject-pick {
+  padding: 2px 8px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.subject-tab.on .subject-pick {
   font-weight: 650;
 }
 
-.subject-tab em {
+.subject-pick em {
   font-style: normal;
   font-weight: 400;
   color: var(--muted);
   font-size: 11px;
+}
+
+.subject-delete {
+  opacity: 0.4;
+}
+
+.subject-tab:hover .subject-delete,
+.subject-tab.on .subject-delete,
+.subject-delete:focus-visible {
+  opacity: 1;
 }
 
 .subjects-note {
@@ -1690,6 +2008,96 @@ function ensureConditions() {
   max-height: 20vh;
   overflow: auto;
   color: var(--warn);
+  font-size: 12px;
+}
+
+.table-pick,
+.r2rml-out,
+.r2rml-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.table-pick-head,
+.table-pick-tools,
+.r2rml-saved li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-pick-head span,
+.table-pick-list small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.table-pick-head {
+  justify-content: space-between;
+}
+
+.table-pick-tools input {
+  flex: 1;
+  min-width: 0;
+}
+
+.table-pick-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.table-pick-list.saved {
+  max-height: 140px;
+}
+
+.table-pick-list li {
+  border-bottom: 1px solid var(--line);
+}
+
+.table-pick-list li:last-child {
+  border-bottom: 0;
+}
+
+.table-pick-list label,
+.r2rml-saved li {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.table-pick-list input[type='checkbox'] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+}
+
+.table-pick-list label span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.r2rml-saved li span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
 }
 </style>

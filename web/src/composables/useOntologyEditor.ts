@@ -2,12 +2,12 @@ import { computed, nextTick, reactive, ref, type ComputedRef, type Ref } from 'v
 import { deleteEntity, saveEntity } from '../api'
 import type { OntologyBundle, OntologyEntity } from '../types'
 
-/** Stardog Designer 对齐：类 / 属性 / 关系 / 公理；码值并入属性枚举，API 仍用原 list 字段名过渡。 */
+/** Stardog Designer 对齐：类 / 属性 / 关系 / 公理；码值并入属性枚举。 */
 export const KINDS = [
   { key: 'concept', list: 'concepts', label: '类' },
   { key: 'attribute', list: 'attributes', label: '属性' },
   { key: 'relation', list: 'relations', label: '关系' },
-  { key: 'defined', list: 'definedConcepts', label: '公理' },
+  { key: 'defined', list: 'axioms', label: '公理' },
   { key: 'code', list: 'codes', label: '枚举值' }
 ] as const
 
@@ -239,7 +239,7 @@ export function useOntologyEditor({
   function removeNamed(name: string) {
     const kind = kindOf(name)
     const notes: Partial<Record<KindKey, string>> = {
-      concept: '它的属性、码值、关系和派生概念会一起删除。',
+      concept: '它的属性、码值、关系和公理会一起删除。',
       attribute: '它独有的码值会一起删除。'
     }
     pendingDelete.value = { name, note: (kind && notes[kind.key]) || '' }

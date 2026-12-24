@@ -139,7 +139,7 @@ public class OntologyVersionService {
                 size(snapshot.attributes()),
                 size(snapshot.relations()),
                 size(snapshot.codes()),
-                size(snapshot.definedConcepts()),
+                size(snapshot.axioms()),
                 null);
     }
 
@@ -170,7 +170,7 @@ public class OntologyVersionService {
             int attributes,
             int relations,
             int codes,
-            int definedConcepts,
+            int axioms,
             String note) {
     }
 }

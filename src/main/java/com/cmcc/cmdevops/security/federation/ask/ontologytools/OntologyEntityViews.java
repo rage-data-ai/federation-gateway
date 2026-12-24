@@ -8,13 +8,13 @@ import java.util.Set;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AttributeView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.CodeView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.ConceptView;
-import com.cmcc.cmdevops.security.federation.ask.OntologyTools.DefinedView;
+import com.cmcc.cmdevops.security.federation.ask.OntologyTools.AxiomView;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.RelationView;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Condition;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyQueryService;
 import com.cmcc.cmdevops.security.federation.ontology.OntologySparqlTemplates;
@@ -48,7 +48,7 @@ public final class OntologyEntityViews {
         }
         List<String> derived = index.defined.values().stream()
                 .filter(defined -> index.same(conceptIri, defined.base()))
-                .map(DefinedConcept::name)
+                .map(Axiom::name)
                 .toList();
         return new ConceptView(concept.name(), concept.labelZh(), concept.aliases(), concept.comment(), concept.parent(),
                 subConcepts(name), concept.table(), concept.timeColumn(), concept.largeTable(), concept.certified(),
@@ -111,7 +111,7 @@ public final class OntologyEntityViews {
                 relation.transitive(), relation.functional());
     }
 
-    public static DefinedView definedView(OntologyIndex index, DefinedConcept defined) {
+    public static AxiomView definedView(OntologyIndex index, Axiom defined) {
         List<String> readable = new ArrayList<>();
         List<String> sql = new ArrayList<>();
         for (Condition condition : defined.conditions()) {
@@ -125,7 +125,7 @@ public final class OntologyEntityViews {
             }
         }
         Concept base = index.concept(defined.base());
-        return new DefinedView(defined.name(), defined.labelZh(), defined.aliases(), defined.comment(),
+        return new AxiomView(defined.name(), defined.labelZh(), defined.aliases(), defined.comment(),
                 base == null ? defined.base() : base.name(),
                 base == null ? null : base.table(), readable,
                 sql.isEmpty() ? null : String.join(" AND ", sql), defined.definitionText(), defined.sqlExpression(),

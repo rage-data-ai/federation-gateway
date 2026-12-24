@@ -8,6 +8,7 @@ public class TableSnapshot {
     private String catalog;
     private String schema;
     private String table;
+    private String comment;
     private String collectedAt;
     private List<ColumnSnapshot> columns = new ArrayList<>();
     private List<String> primaryKey = new ArrayList<>();
@@ -35,6 +36,14 @@ public class TableSnapshot {
 
     public void setTable(String table) {
         this.table = table;
+    }
+
+    public String getComment() {
+        return comment;
+    }
+
+    public void setComment(String comment) {
+        this.comment = comment;
     }
 
     public String getCollectedAt() {

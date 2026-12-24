@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -88,25 +90,78 @@ public final class HttpTermEmbedder implements TermEmbedder {
         }
     }
 
+    @Override
+    public List<float[]> embedAll(List<String> texts) {
+        List<float[]> vectors = new ArrayList<>();
+        if (texts == null || texts.isEmpty()) {
+            return vectors;
+        }
+        int batch = 16;
+        for (int start = 0; start < texts.size(); start += batch) {
+            List<String> slice = texts.subList(start, Math.min(texts.size(), start + batch));
+            try {
+                vectors.addAll(requestBatch(slice));
+            } catch (Exception e) {
+                log.warn("HTTP embedding batch failed, fallback to single: {}", e.toString());
+                for (String text : slice) {
+                    vectors.add(embed(text));
+                }
+            }
+        }
+        return vectors;
+    }
+
     private float[] request(String text) throws IOException, InterruptedException {
-        Map<String, Object> body = Map.of("model", model, "input", text);
+        return requestBatch(List.of(text)).get(0);
+    }
+
+    private List<float[]> requestBatch(List<String> texts) throws IOException, InterruptedException {
+        Object input = texts.size() == 1 ? texts.get(0) : texts;
+        Map<String, Object> body = Map.of("model", model, "input", input);
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(20))
+                .timeout(Duration.ofSeconds(texts.size() == 1 ? 20 : 60))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         if (!apiKey.isBlank()) {
             builder.header("Authorization", "Bearer " + apiKey);
         }
-        HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        int timeoutSeconds = texts.size() == 1 ? 20 : 60;
+        HttpResponse<String> response;
+        try {
+            response = http.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString())
+                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                    .join();
+        } catch (CompletionException e) {
+            throw new IOException("embeddings 请求超时或失败: " + e.getCause(), e);
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IOException("embeddings HTTP " + response.statusCode() + ": " + abbreviate(response.body()));
         }
         JsonNode root = json.readTree(response.body());
         JsonNode data = root.path("data");
-        if (!data.isArray() || data.isEmpty()) {
+        if (!data.isArray() || data.size() < texts.size()) {
             throw new IOException("embeddings response missing data[]");
         }
-        JsonNode embedding = data.get(0).path("embedding");
+        float[][] ordered = new float[texts.size()][];
+        for (int i = 0; i < data.size(); i++) {
+            JsonNode item = data.get(i);
+            int index = item.path("index").isNumber() ? item.path("index").asInt() : i;
+            if (index < 0 || index >= ordered.length) {
+                throw new IOException("embeddings response index out of range: " + index);
+            }
+            ordered[index] = readVector(item.path("embedding"));
+        }
+        List<float[]> vectors = new ArrayList<>(texts.size());
+        for (int i = 0; i < ordered.length; i++) {
+            if (ordered[i] == null) {
+                throw new IOException("embeddings response missing embedding[" + i + "]");
+            }
+            vectors.add(ordered[i]);
+        }
+        return vectors;
+    }
+
+    private static float[] readVector(JsonNode embedding) throws IOException {
         if (!embedding.isArray() || embedding.isEmpty()) {
             throw new IOException("embeddings response missing embedding[]");
         }

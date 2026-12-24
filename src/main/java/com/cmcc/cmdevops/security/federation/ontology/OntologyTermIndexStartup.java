@@ -36,7 +36,7 @@ public class OntologyTermIndexStartup implements ApplicationRunner {
                 stored = -1;
             }
             if (stored != lexicon) {
-                terms.rebuild(repository.snapshot());
+                terms.rebuildAsync(repository.snapshot());
             }
         } catch (RuntimeException e) {
             log.error("启动时写入 ontology_terms 失败，nl-query 向量链接将返回错误: {}", e.toString());

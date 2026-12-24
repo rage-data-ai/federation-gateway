@@ -18,7 +18,7 @@ import com.cmcc.cmdevops.security.federation.metadata.TableSnapshot;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Attribute;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Code;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Concept;
-import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.DefinedConcept;
+import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Axiom;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Relation;
 import com.cmcc.cmdevops.security.federation.ontology.OntologyModel.Snapshot;
 
@@ -145,20 +145,20 @@ public class OntologyHealthService {
             }
         }
 
-        for (DefinedConcept defined : snapshot.definedConcepts()) {
+        for (Axiom defined : snapshot.axioms()) {
             if (blank(defined.base()) || !knownConcept.test(defined.base())) {
-                issues.add(issue(ERROR, "broken_defined_base", "defined", defined.name(),
-                        "派生概念基类缺失：" + nullToEmpty(defined.base()), "修复 base"));
+                issues.add(issue(ERROR, "broken_axiom_base", "axiom", defined.name(),
+                        "公理的基础类缺失：" + nullToEmpty(defined.base()), "修复 base"));
             }
             if (!defined.certified()) {
-                issues.add(issue(WARN, "uncertified_defined", "defined", defined.name(),
-                        "派生口径尚未审定", "确认 SQL/条件后审定，避免问数误用草稿口径"));
+                issues.add(issue(WARN, "uncertified_axiom", "axiom", defined.name(),
+                        "公理尚未审定", "确认 SQL/条件后审定，避免问数误用草稿口径"));
             }
             if ((defined.conditions() == null || defined.conditions().isEmpty())
                     && blank(defined.sqlExpression())
                     && blank(defined.definitionText())) {
-                issues.add(issue(WARN, "empty_defined", "defined", defined.name(),
-                        "派生概念无条件/表达式/定义", "补全 conditions 或 sqlExpression"));
+                issues.add(issue(WARN, "empty_axiom", "axiom", defined.name(),
+                        "公理没有条件、表达式或说明", "补全 conditions 或 sqlExpression"));
             }
         }
 
@@ -188,7 +188,7 @@ public class OntologyHealthService {
         summary.put("attributes", snapshot.attributes().size());
         summary.put("relations", snapshot.relations().size());
         summary.put("codes", snapshot.codes().size());
-        summary.put("definedConcepts", snapshot.definedConcepts().size());
+        summary.put("axioms", snapshot.axioms().size());
         summary.put("metadataTables", tablesByKey.size());
         summary.put("mappedTables", mappedTables.size());
         summary.put("errors", errors);

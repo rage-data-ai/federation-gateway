@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { conceptIndex, conceptName } from './ontologyRef'
 import type { OntologyBundle, OntologyEntity } from './types'
 
 type GraphNode = {
@@ -112,11 +113,14 @@ function clip(text: string | undefined | null, max: number) {
 /** 关系相连的概念排在一起，便于连线变短。 */
 function orderConcepts(concepts: OntologyEntity[], relations: OntologyEntity[] | undefined) {
   const names = concepts.map((concept) => concept.name)
+  const index = conceptIndex(concepts)
   const links = new Map(names.map((name) => [name, new Set<string>()]))
   const link = (a: string | undefined, b: string | undefined) => {
-    if (a && b && links.has(a) && links.has(b) && a !== b) {
-      links.get(a)!.add(b)
-      links.get(b)!.add(a)
+    const from = conceptName(index, a)
+    const to = conceptName(index, b)
+    if (from && to && links.has(from) && links.has(to) && from !== to) {
+      links.get(from)!.add(to)
+      links.get(to)!.add(from)
     }
   }
   for (const relation of relations || []) {
@@ -258,10 +262,11 @@ function buildCluster(concept: OntologyEntity, s: ClusterIndex, open: Set<string
 
 function layout(snapshot: OntologyBundle, open: Set<string>, rowLimit: number) {
   const concepts = snapshot.concepts || []
+  const index = conceptIndex(concepts)
   const s: ClusterIndex = {
-    attrsOf: groupBy(snapshot.attributes, (a) => a.domain || ''),
+    attrsOf: groupBy(snapshot.attributes, (a) => conceptName(index, a.domain)),
     codesOf: groupBy(snapshot.codes, (c) => c.codeList || ''),
-    definedOf: groupBy(snapshot.definedConcepts, (d) => d.base || '')
+    definedOf: groupBy(snapshot.axioms, (d) => conceptName(index, d.base))
   }
   const clusters = orderConcepts(concepts, snapshot.relations).map((concept) => buildCluster(concept, s, open))
   const limit = Math.max(rowLimit, ...clusters.map((cluster) => cluster.width), 0)
@@ -299,11 +304,11 @@ function layout(snapshot: OntologyBundle, open: Set<string>, rowLimit: number) {
   }
   for (const concept of concepts) {
     if (concept.parent) {
-      between('parent', concept.parent, concept.name, { label: '子类' })
+      between('parent', conceptName(index, concept.parent), concept.name, { label: '子类' })
     }
   }
   for (const relation of snapshot.relations || []) {
-    between('relation', relation.domain || '', relation.range || '', {
+    between('relation', conceptName(index, relation.domain), conceptName(index, relation.range), {
       id: relation.name,
       label: clip(relation.labelZh || relation.name, 12),
       join: relation.joinFrom && relation.joinTo ? `${relation.joinFrom} = ${relation.joinTo}` : ''

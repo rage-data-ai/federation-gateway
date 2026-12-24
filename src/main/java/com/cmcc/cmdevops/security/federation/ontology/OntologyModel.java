@@ -2,6 +2,8 @@ package com.cmcc.cmdevops.security.federation.ontology;
 
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+
 /**
  * 控制台、起草和智能体共用的本体视图。
  * {@code name} 是 base 之后的整段；{@code iri} 是完整 IRI。物理映射只写列名，表在所属类上。
@@ -13,7 +15,7 @@ public final class OntologyModel {
     }
 
     /**
-     * @param subject 主题域。属性、码值、派生概念跟随所属概念；只有同主题域的概念之间能建立关系。
+     * @param subject 主题域。属性、码值、公理跟随所属概念；只有同主题域的概念之间能建立关系。
      *                为空表示未分主题域，未分主题域的概念之间也算同一组。
      */
     public record Concept(
@@ -138,7 +140,7 @@ public final class OntologyModel {
     public record Condition(String attribute, String operator, String value) {
     }
 
-    public record DefinedConcept(
+    public record Axiom(
             String name,
             String labelZh,
             String labelEn,
@@ -152,12 +154,12 @@ public final class OntologyModel {
             boolean certified,
             String iri) {
 
-        public DefinedConcept {
+        public Axiom {
             iri = iri == null || iri.isBlank() ? OntologyVocabulary.resolveIri(name) : iri;
         }
 
         /** 兼容旧调用：无度量表达式 */
-        public DefinedConcept(
+        public Axiom(
                 String name,
                 String labelZh,
                 String labelEn,
@@ -169,7 +171,7 @@ public final class OntologyModel {
             this(name, labelZh, labelEn, aliases, comment, base, conditions, definitionText, null, false, null);
         }
 
-        public DefinedConcept(
+        public Axiom(
                 String name,
                 String labelZh,
                 String labelEn,
@@ -182,7 +184,7 @@ public final class OntologyModel {
             this(name, labelZh, labelEn, aliases, comment, base, conditions, definitionText, sqlExpression, false, null);
         }
 
-        public DefinedConcept(
+        public Axiom(
                 String name,
                 String labelZh,
                 String labelEn,
@@ -197,8 +199,8 @@ public final class OntologyModel {
                     null);
         }
 
-        public DefinedConcept withCertified(boolean certified) {
-            return new DefinedConcept(name, labelZh, labelEn, aliases, comment, base, conditions, definitionText,
+        public Axiom withCertified(boolean certified) {
+            return new Axiom(name, labelZh, labelEn, aliases, comment, base, conditions, definitionText,
                     sqlExpression, certified, iri);
         }
     }
@@ -208,6 +210,7 @@ public final class OntologyModel {
             List<Attribute> attributes,
             List<Relation> relations,
             List<Code> codes,
-            List<DefinedConcept> definedConcepts) {
+            @JsonAlias("definedConcepts")
+            List<Axiom> axioms) {
     }
 }
