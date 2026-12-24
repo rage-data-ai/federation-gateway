@@ -276,6 +276,14 @@ const ENTITY_PATHS: Record<string, string> = {
 }
 
 export function saveEntity(kind: string, name: string, body: unknown) {
+  const iri = body && typeof body === 'object' && 'iri' in body ? String((body as { iri?: string }).iri || '') : ''
+  const generated = iri.includes('#') && iri.split('#')[1]?.includes('/')
+  if (generated && (kind === 'concept' || kind === 'attribute' || kind === 'relation')) {
+    return request<OntologyBundle>(`/api/v1/ontology/${ENTITY_PATHS[kind]}/by-iri`, {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    })
+  }
   return request<OntologyBundle>(`/api/v1/ontology/${ENTITY_PATHS[kind]}/${encodeURIComponent(name)}`, {
     method: 'PUT',
     body: JSON.stringify(body)
@@ -289,8 +297,25 @@ export function renameSubject(from: string, to: string) {
   })
 }
 
-export function deleteEntity(name: string) {
+export function deleteEntity(name: string, iri?: string) {
+  if (iri && iri.includes('#') && iri.split('#')[1]?.includes('/')) {
+    return request<OntologyBundle>(`/api/v1/ontology/entities/by-iri?iri=${encodeURIComponent(iri)}`, { method: 'DELETE' })
+  }
   return request<OntologyBundle>(`/api/v1/ontology/entities/${encodeURIComponent(name)}`, { method: 'DELETE' })
+}
+
+export function generateOntologyR2rml(body: unknown) {
+  return request<{ r2rml?: string; diff?: { items?: Array<Record<string, unknown>> }; dryRun?: boolean }>(
+    '/api/v1/ontology/r2rml/generate',
+    { method: 'POST', body: JSON.stringify(body) }
+  )
+}
+
+export function importOntologyR2rml(body: unknown) {
+  return request<{ r2rml?: string; diff?: { items?: Array<Record<string, unknown>> } }>('/api/v1/ontology/r2rml/import', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
 }
 
 export type OntologyVersionInfo = {

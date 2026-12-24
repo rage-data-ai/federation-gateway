@@ -16,6 +16,7 @@ public class FederationProperties {
     private final Llm llm = new Llm();
     private final Ask ask = new Ask();
     private final Cors cors = new Cors();
+    private final R2rml r2rml = new R2rml();
     private Map<String, Catalog> catalogs = new LinkedHashMap<>();
     private Map<String, String> kafkaMappings = new LinkedHashMap<>();
     private int maxRows = 10_000;
@@ -50,6 +51,10 @@ public class FederationProperties {
 
     public Ask getAsk() {
         return ask;
+    }
+
+    public R2rml getR2rml() {
+        return r2rml;
     }
 
     public Cors getCors() {
@@ -739,6 +744,37 @@ public class FederationProperties {
 
         public void setPgvectorHnswEfConstruction(int pgvectorHnswEfConstruction) {
             this.pgvectorHnswEfConstruction = pgvectorHnswEfConstruction <= 0 ? 64 : pgvectorHnswEfConstruction;
+        }
+    }
+
+    public static class R2rml {
+        private String baseIri = "https://cmdevops.cmcc.com/ontology/soc#";
+        private String onConflict = "skip";
+
+        public String getBaseIri() {
+            return baseIri;
+        }
+
+        public String baseIri() {
+            return baseIri == null || baseIri.isBlank()
+                    ? "https://cmdevops.cmcc.com/ontology/soc#"
+                    : baseIri;
+        }
+
+        public void setBaseIri(String baseIri) {
+            this.baseIri = baseIri;
+        }
+
+        public String getOnConflict() {
+            return onConflict;
+        }
+
+        public String onConflict() {
+            return onConflict == null || onConflict.isBlank() ? "skip" : onConflict;
+        }
+
+        public void setOnConflict(String onConflict) {
+            this.onConflict = onConflict;
         }
     }
 

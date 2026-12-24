@@ -49,15 +49,51 @@ public final class OntologyVocabulary {
     }
 
     public static String iri(String name) {
+        if (name == null) {
+            return null;
+        }
+        if (isAbsoluteIri(name)) {
+            return name;
+        }
         return SOC + name;
     }
 
-    public static String localName(String iri) {
+    public static boolean isAbsoluteIri(String value) {
+        return value != null && (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("urn:"));
+    }
+
+    /**
+     * 快照名字：IRI 以 {@link #SOC} 开头时取 base 之后的整段，否则用完整 IRI。
+     * 生成 IRI 在 {@code #} 之后仍可含 {@code /}，不能只取最后一段。
+     */
+    public static String displayName(String iri) {
         if (iri == null) {
             return null;
         }
-        int hash = Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/'));
-        return hash >= 0 ? iri.substring(hash + 1) : iri;
+        if (iri.startsWith(SOC)) {
+            return iri.substring(SOC.length());
+        }
+        return iri;
+    }
+
+    public static String localName(String iri) {
+        return displayName(iri);
+    }
+
+    /** 手工元素用本地名；已是完整 IRI 或名字含 {@code /}、{@code #} 时按 IRI 解析。 */
+    public static String resolveIri(String nameOrIri) {
+        if (nameOrIri == null || nameOrIri.isBlank()) {
+            return nameOrIri;
+        }
+        String value = nameOrIri.trim();
+        if (isAbsoluteIri(value)) {
+            return value;
+        }
+        return SOC + value;
+    }
+
+    public static boolean isManualName(String name) {
+        return name != null && NAME.matcher(name).matches();
     }
 
     public static String requireName(String name, String what) {

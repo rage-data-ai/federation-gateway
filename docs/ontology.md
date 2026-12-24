@@ -29,13 +29,37 @@ TDB2 保存：
 
 不保存业务数据实例。抽样行只在建模时给人看，不入库。
 
+快照中的类、`owl:DatatypeProperty`、`owl:ObjectProperty` 带完整 IRI。名字取 base 之后的整段；domain / range / inverse 引用完整 IRI。`OntologyIndex` 按完整 IRI 建索引，按名字查找遇到重名时返回全部候选。手工元素继续用原名字接口；`requireName` 只用于手工新建。
+
+## R2RML 与 TBox
+
+从已采集元数据生成直接映射（对应 Stardog `MappingGenerator`），或上传 / 粘贴 R2RML（对应 `virtual add`）。用 Jena 读取后再薄解析 `TriplesMap`、逻辑表、subject map、predicate-object map 和引用映射。
+
+直接映射 IRI（catalog、schema、表名、列名分别百分号编码）：
+
+| 元素 | IRI |
+| --- | --- |
+| `owl:Class` | `{base}{catalog}/{schema}/{table}` |
+| `owl:DatatypeProperty` | `{base}{catalog}/{schema}/{table}#{column}` |
+| `owl:ObjectProperty` | `{base}{catalog}/{schema}/{table}#ref-{外键列}` |
+
+`base` 默认 `https://cmdevops.cmcc.com/ontology/soc#`，可用 `federation.r2rml.base-iri` 修改。这类 IRI 在 `#` 之后含 `/`，Turtle 中写成完整 `<...>`。
+
+按 Stardog `VirtualGraphDataModelGenerator`：常量 `rdf:type` 对象声明为 `owl:Class`。`rr:class` 与 predicate-object map 里谓词为 `rdf:type`、对象为常量类 IRI 的写法等价；同一 IRI 只声明一次，两个不同 IRI 则都保留为类。`rdf:type` 不会变成数据属性或对象属性。常量谓词即属性 IRI；字面对象为 `owl:DatatypeProperty`；`rr:IRI` 对象为 `owl:ObjectProperty`。不写 ABox。上传的 R2RML 按其自身 IRI 推 TBox。
+
+直接映射按 W3C Direct Mapping：每一列（含外键列）都生成 `owl:DatatypeProperty` 并投影 `fed:mappedColumn`；外键在父表位于本次映射范围内时另外生成 `owl:ObjectProperty` `#ref-{外键列}`。
+
+映射投影为 `fed:mappedTable`、`fed:mappedColumn`、`fed:joinFromColumn`、`fed:joinToColumn`。R2RML 原文不保存。冲突策略 `skip` / `overwrite` / `fail`，默认 `federation.r2rml.on-conflict=skip`。
+
+写入 TDB2 后同步向量化到 Milvus `ontology_terms`（COSINE），文本沿用 lexicon，记录带完整 IRI。问数仍读现有 JDBC / 文件向量。
+
 关系型到 OWL：
 
 | 关系型 | OWL |
 | --- | --- |
 | 表 | Class |
-| 非外键列 | DatatypeProperty + xsd 类型 |
-| 外键 | ObjectProperty |
+| 每一列（含外键列） | DatatypeProperty + xsd 类型 |
+| 外键 | 另加 ObjectProperty |
 | 枚举码值 | NamedIndividual |
 | 父子层级 | `rdfs:subClassOf`；传递关系用 `TransitiveProperty` |
 
@@ -60,8 +84,13 @@ Jena 规则推理覆盖子类、传递、逆属性、domain / range。`level >= 
 | GET | `/api/v1/ontology/health` | 映射缺口、未审定、孤儿实体等 |
 | GET | `/api/v1/ontology/turtle` | Turtle 导出 |
 | PUT | `/api/v1/ontology/concepts/{name}` 等 | 类 / 属性 / 关系 / 码值 / 派生概念 |
+| PUT | `/api/v1/ontology/concepts\|attributes\|relations/by-iri` | 按完整 IRI 编辑（IRI 放请求体） |
+| DELETE | `/api/v1/ontology/entities/by-iri?iri=...` | 按完整 IRI 删除（IRI 百分号编码） |
 | PUT | `/api/v1/ontology/{name}/certified` | 审定 |
 | GET/POST | `/api/v1/ontology/versions` | 快照、回滚、diff |
+| POST | `/api/v1/ontology/r2rml/generate` | 从已采集元数据生成直接映射并推 TBox |
+| POST | `/api/v1/ontology/r2rml/import` | 上传或粘贴 R2RML 并推 TBox |
+| POST | `/api/v1/ontology/embeddings/rebuild-milvus` | 重建 Milvus `ontology_terms` |
 
 三条查本体的路径默认可以带推理。问业务数据仍走 SQL。
 
@@ -83,10 +112,11 @@ Jena 规则推理覆盖子类、传递、逆属性、domain / range。`level >= 
 - 版本：`data/ontology-versions`；可回滚、可对比。
 - 健康检查：缺表 / 缺列、大表无时间列、孤儿属性、断关系、未审定派生。
 
+控制台本体页可从元数据选表生成、导入 R2RML，并显示结果 diff。
+
 ## 尚未做
 
 - 按用例描述生成类 / 关系 / 属性（Stardog Voicebox for Designer）
-- Turtle / OWL 导入（现在只导出）
 - 起草提案门禁：草稿先 pending，确认后再写入
 
 历史设计里的「勾表起草 → 三智能体工具循环」已拆除，不再作为主路径。

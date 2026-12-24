@@ -10,6 +10,8 @@ public class TableSnapshot {
     private String table;
     private String collectedAt;
     private List<ColumnSnapshot> columns = new ArrayList<>();
+    private List<String> primaryKey = new ArrayList<>();
+    private List<ForeignKeySnapshot> foreignKeys = new ArrayList<>();
 
     public String getCatalog() {
         return catalog;
@@ -49,6 +51,22 @@ public class TableSnapshot {
 
     public void setColumns(List<ColumnSnapshot> columns) {
         this.columns = columns == null ? new ArrayList<>() : columns;
+    }
+
+    public List<String> getPrimaryKey() {
+        return primaryKey;
+    }
+
+    public void setPrimaryKey(List<String> primaryKey) {
+        this.primaryKey = primaryKey == null ? new ArrayList<>() : primaryKey;
+    }
+
+    public List<ForeignKeySnapshot> getForeignKeys() {
+        return foreignKeys;
+    }
+
+    public void setForeignKeys(List<ForeignKeySnapshot> foreignKeys) {
+        this.foreignKeys = foreignKeys == null ? new ArrayList<>() : foreignKeys;
     }
 
     public String key() {

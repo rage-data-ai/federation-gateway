@@ -5,7 +5,9 @@ import {
   getOntology,
   getOntologyHealth,
   getOntologyTurtle,
+  generateOntologyR2rml,
   getOntologyVersionDiff,
+  importOntologyR2rml,
   listCatalogs,
   listMetadata,
   listOntologyVersions,
@@ -100,8 +102,11 @@ const subjectOf = (concept: OntologyEntity) => (concept.subject || '').trim()
 function scopeTo(data: OntologyBundle, name: string): OntologyBundle {
   const all = new Set(data.concepts.map((c) => c.name))
   const mine = new Set(data.concepts.filter((c) => subjectOf(c) === name).map((c) => c.name))
-  const stray = (owner: string) => name === '' && !all.has(owner)
-  const attributes = data.attributes.filter((a) => mine.has(a.domain || '') || stray(a.domain || ''))
+  const mineIris = new Set(data.concepts.filter((c) => subjectOf(c) === name).map((c) => String(c.iri || c.name)))
+  const allIris = new Set(data.concepts.map((c) => String(c.iri || c.name)))
+  const owns = (owner: string) => mine.has(owner) || mineIris.has(owner)
+  const stray = (owner: string) => name === '' && !all.has(owner) && !allIris.has(owner)
+  const attributes = data.attributes.filter((a) => owns(a.domain || '') || stray(a.domain || ''))
   const ownedLists = new Set(
     data.attributes.filter((a) => all.has(a.domain || '') && a.codeList).map((a) => a.codeList as string)
   )
@@ -111,11 +116,11 @@ function scopeTo(data: OntologyBundle, name: string): OntologyBundle {
     attributes,
     relations: data.relations.filter(
       (r) =>
-        (mine.has(r.domain || '') && mine.has(r.range || '')) ||
-        (name === '' && !all.has(r.domain || '') && !all.has(r.range || ''))
+        (owns(r.domain || '') && owns(r.range || '')) ||
+        (name === '' && !all.has(r.domain || '') && !all.has(r.range || '') && !allIris.has(r.domain || '') && !allIris.has(r.range || ''))
     ),
     codes: data.codes.filter((c) => lists.has(c.codeList || '') || (name === '' && !ownedLists.has(c.codeList || ''))),
-    definedConcepts: data.definedConcepts.filter((d) => mine.has(d.base || '') || stray(d.base || ''))
+    definedConcepts: data.definedConcepts.filter((d) => owns(d.base || '') || stray(d.base || ''))
   }
 }
 
@@ -149,6 +154,18 @@ const healthOpen = ref(false)
 const health = ref<OntologyHealthReport | null>(null)
 const healthBusy = ref(false)
 const healthNote = ref('')
+const r2rmlOpen = ref(false)
+const r2rmlMode = ref<'generate' | 'import'>('generate')
+const r2rmlCatalog = ref('')
+const r2rmlSchema = ref('')
+const r2rmlTables = ref<string[]>([])
+const r2rmlText = ref('')
+const r2rmlConflict = ref('skip')
+const r2rmlBusy = ref(false)
+const r2rmlNote = ref('')
+const r2rmlDiff = ref<Array<Record<string, unknown>>>([])
+const r2rmlOut = ref('')
+const r2rmlDialog = ref<HTMLElement | null>(null)
 const openNodes = ref(new Set<string>())
 
 const deleteDialog = ref<HTMLElement | null>(null)
@@ -212,6 +229,64 @@ useFocusTrap(healthOpen, healthDialog, () => {
 useFocusTrap(turtleOpen, turtleDialog, () => {
   turtle.value = ''
 })
+useFocusTrap(r2rmlOpen, r2rmlDialog, () => {
+  r2rmlOpen.value = false
+})
+
+const metadataChoices = computed(() => {
+  const catalogs = [...new Set(tables.value.map((item) => item.catalog))].sort()
+  const schemas = [
+    ...new Set(tables.value.filter((item) => !r2rmlCatalog.value || item.catalog === r2rmlCatalog.value).map((item) => item.schema))
+  ].sort()
+  const names = tables.value
+    .filter(
+      (item) =>
+        (!r2rmlCatalog.value || item.catalog === r2rmlCatalog.value) &&
+        (!r2rmlSchema.value || item.schema === r2rmlSchema.value)
+    )
+    .map((item) => item.table)
+  return { catalogs, schemas, names }
+})
+
+function openR2rml(mode: 'generate' | 'import') {
+  r2rmlMode.value = mode
+  r2rmlOpen.value = true
+  r2rmlNote.value = ''
+  r2rmlDiff.value = []
+  r2rmlOut.value = ''
+}
+
+async function runR2rml(dryRun = false) {
+  r2rmlBusy.value = true
+  r2rmlNote.value = ''
+  try {
+    const result =
+      r2rmlMode.value === 'generate'
+        ? await generateOntologyR2rml({
+            catalog: r2rmlCatalog.value,
+            schema: r2rmlSchema.value,
+            tables: r2rmlTables.value,
+            onConflict: r2rmlConflict.value,
+            dryRun
+          })
+        : await importOntologyR2rml({
+            r2rml: r2rmlText.value,
+            catalog: r2rmlCatalog.value,
+            schema: r2rmlSchema.value,
+            onConflict: r2rmlConflict.value
+          })
+    r2rmlOut.value = result.r2rml || ''
+    r2rmlDiff.value = result.diff?.items || []
+    r2rmlNote.value = dryRun ? '已生成 R2RML（未写入）' : '已写入 TBox 并同步向量'
+    if (!dryRun) {
+      await load()
+    }
+  } catch (e) {
+    r2rmlNote.value = errMessage(e)
+  } finally {
+    r2rmlBusy.value = false
+  }
+}
 
 async function load() {
   try {
@@ -722,6 +797,8 @@ function ensureConditions() {
         <button type="button" @click="openHealth">健康检查</button>
         <button type="button" @click="openVersions">版本</button>
         <button type="button" @click="showTurtle">导出 Turtle</button>
+        <button type="button" @click="openR2rml('generate')">从元数据生成</button>
+        <button type="button" @click="openR2rml('import')">导入 R2RML</button>
         <button v-if="llm && (!llm.configured || !llm.apiKeySet)" type="button" @click="openLlmSettings">配置大模型</button>
         <button
           v-else-if="panel === 'overview'"
@@ -975,6 +1052,75 @@ function ensureConditions() {
       </form>
     </div>
 
+
+    <div v-if="r2rmlOpen" class="mask" @click.self="r2rmlOpen = false">
+      <div
+        ref="r2rmlDialog"
+        class="dialog preview"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="r2rml-title"
+      >
+        <h3 id="r2rml-title">{{ r2rmlMode === 'generate' ? '从元数据生成 OWL TBox' : '导入 R2RML' }}</h3>
+        <p class="hint">直接映射或上传的 R2RML 推出类、数据属性、对象属性，并投影 fed: 映射注解。R2RML 原文不保存。</p>
+        <label>
+          catalog
+          <select v-model="r2rmlCatalog">
+            <option value="">请选择</option>
+            <option v-for="item in metadataChoices.catalogs" :key="item" :value="item">{{ item }}</option>
+          </select>
+        </label>
+        <label>
+          schema
+          <select v-model="r2rmlSchema">
+            <option value="">请选择</option>
+            <option v-for="item in metadataChoices.schemas" :key="item" :value="item">{{ item }}</option>
+          </select>
+        </label>
+        <label v-if="r2rmlMode === 'generate'">
+          表（不选则该 schema 下全部已采集表）
+          <select v-model="r2rmlTables" multiple size="6">
+            <option v-for="item in metadataChoices.names" :key="item" :value="item">{{ item }}</option>
+          </select>
+        </label>
+        <label v-else>
+          R2RML（Turtle）
+          <textarea v-model="r2rmlText" rows="10" placeholder="粘贴 R2RML，或选择文件"></textarea>
+          <input
+            type="file"
+            accept=".ttl,.r2rml,.txt"
+            @change="
+              async (event) => {
+                const file = (event.target as HTMLInputElement).files?.[0]
+                if (file) r2rmlText = await file.text()
+              }
+            "
+          />
+        </label>
+        <label>
+          冲突策略
+          <select v-model="r2rmlConflict">
+            <option value="skip">skip</option>
+            <option value="overwrite">overwrite</option>
+            <option value="fail">fail</option>
+          </select>
+        </label>
+        <p v-if="r2rmlNote" class="hint">{{ r2rmlNote }}</p>
+        <ul v-if="r2rmlDiff.length" class="health-list">
+          <li v-for="(item, index) in r2rmlDiff" :key="index">
+            {{ item.op }} {{ item.table || '' }} {{ item.iri || '' }} {{ item.reason || '' }}
+          </li>
+        </ul>
+        <pre v-if="r2rmlOut" class="turtle">{{ r2rmlOut }}</pre>
+        <div class="actions">
+          <button type="button" @click="r2rmlOpen = false">关闭</button>
+          <button v-if="r2rmlMode === 'generate'" type="button" :disabled="r2rmlBusy" @click="runR2rml(true)">仅生成 R2RML</button>
+          <button class="primary" type="button" :disabled="r2rmlBusy" @click="runR2rml(false)">
+            {{ r2rmlMode === 'generate' ? '生成并写入' : '导入并写入' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="healthOpen" class="mask" @click.self="healthOpen = false">
       <div

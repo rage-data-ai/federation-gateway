@@ -50,14 +50,17 @@ class OntologyRepositoryTest {
         assertTrue(alert.largeTable());
 
         Attribute level = snapshot.attributes().stream().filter(a -> a.name().equals("alertLevel")).findFirst().orElseThrow();
-        assertEquals("Alert", level.domain());
+        assertEquals(OntologyVocabulary.iri("Alert"), level.domain());
+        assertEquals(OntologyVocabulary.iri("alertLevel"), level.iri());
         assertEquals("integer", level.datatype());
         assertEquals("level", level.column());
         assertEquals("Ck81PanguAlert_Level", level.codeList());
 
         Relation affects = snapshot.relations().get(0);
         assertEquals(1, snapshot.relations().size());
-        assertEquals("hasAlert", affects.inverse());
+        assertEquals(OntologyVocabulary.iri("hasAlert"), affects.inverse());
+        assertEquals(OntologyVocabulary.iri("Alert"), affects.domain());
+        assertEquals(OntologyVocabulary.iri("Asset"), affects.range());
         assertEquals("assetId", affects.joinFrom());
         assertTrue(affects.functional());
 
@@ -66,8 +69,8 @@ class OntologyRepositoryTest {
 
         DefinedConcept highRisk = snapshot.definedConcepts().stream()
                 .filter(d -> d.name().equals("HighRiskAlert")).findFirst().orElseThrow();
-        assertEquals("Alert", highRisk.base());
-        assertEquals(List.of(new Condition("alertLevel", ">=", "3")), highRisk.conditions());
+        assertEquals(OntologyVocabulary.iri("Alert"), highRisk.base());
+        assertEquals(List.of(new Condition(OntologyVocabulary.iri("alertLevel"), ">=", "3")), highRisk.conditions());
         DefinedConcept compromised = snapshot.definedConcepts().stream()
                 .filter(d -> d.name().equals("CompromisedHost")).findFirst().orElseThrow();
         assertEquals("近 24 小时高危告警数不少于 3 条的资产", compromised.definitionText());
@@ -107,7 +110,7 @@ class OntologyRepositoryTest {
         repository.delete("Alert");
         Snapshot snapshot = repository.snapshot();
         assertTrue(snapshot.concepts().stream().noneMatch(concept -> concept.name().equals("Alert")));
-        assertTrue(snapshot.attributes().stream().noneMatch(attribute -> "Alert".equals(attribute.domain())));
+        assertTrue(snapshot.attributes().stream().noneMatch(attribute -> OntologyVocabulary.iri("Alert").equals(attribute.domain())));
         assertTrue(snapshot.attributes().stream().anyMatch(attribute -> attribute.name().equals("assetName")));
         assertTrue(snapshot.definedConcepts().stream().noneMatch(defined -> defined.name().equals("HighRiskAlert")));
         assertTrue(snapshot.definedConcepts().stream().anyMatch(defined -> defined.name().equals("CompromisedHost")));

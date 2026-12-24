@@ -113,7 +113,7 @@ export function useOntologyEditor({
   everything,
   subject,
   snapshot,
-  conceptNames,
+  conceptNames: _conceptNames,
   columnsByTable,
   fresh
 }: OntologyEditorOptions) {
@@ -172,14 +172,18 @@ export function useOntologyEditor({
         .filter((value): value is string => typeof value === 'string' && !!value)
       return [...new Set(lists)].sort()
     }
-    return conceptNames.value.filter((name) => name !== form.name)
+    const concepts = snapshot.value.concepts || []
+    return concepts
+      .filter((item) => item.name !== form.name && item.iri !== form.iri)
+      .map((item) => String(item.iri || item.name))
   }
 
   function columnsFor(field: FieldDef) {
     const table =
       field.of === 'table'
         ? form.table
-        : snapshot.value.concepts.find((c) => c.name === form[field.of as string])?.table
+        : snapshot.value.concepts.find((c) => c.name === form[field.of as string] || c.iri === form[field.of as string])
+            ?.table
     return table ? columnsByTable.value[String(table).toLowerCase()] || [] : []
   }
 
@@ -202,6 +206,9 @@ export function useOntologyEditor({
         }
       }
       body.comment = emptyToNull(form.comment)
+      if (form.iri) {
+        body.iri = form.iri
+      }
       if (selected.value?.kind === 'defined') {
         body.conditions = (form.conditions || []).filter((c) => c.attribute && c.value !== '')
       }
@@ -245,7 +252,12 @@ export function useOntologyEditor({
     }
     pendingDelete.value = null
     try {
-      everything.value = await deleteEntity(name)
+      const current = [
+        ...(everything.value.concepts || []),
+        ...(everything.value.attributes || []),
+        ...(everything.value.relations || [])
+      ].find((item) => item.name === name)
+      everything.value = await deleteEntity(name, current?.iri)
       fresh.value = fresh.value.filter((item) => item !== name)
       if (form.name === name) {
         selected.value = null

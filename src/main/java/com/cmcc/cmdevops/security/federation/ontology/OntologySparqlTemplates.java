@@ -11,7 +11,7 @@ public final class OntologySparqlTemplates {
 
     /** 某类的直接父类、子类。 */
     public static String classHierarchy(String localName) {
-        String iri = OntologyVocabulary.iri(localName);
+        String iri = OntologyVocabulary.resolveIri(localName);
         return """
                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
                 PREFIX owl: <http://www.w3.org/2002/07/owl#>
@@ -31,7 +31,7 @@ public final class OntologySparqlTemplates {
 
     /** 以该类为 domain 或 range 的对象属性。 */
     public static String classRelationships(String localName) {
-        String iri = OntologyVocabulary.iri(localName);
+        String iri = OntologyVocabulary.resolveIri(localName);
         return """
                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
                 PREFIX owl: <http://www.w3.org/2002/07/owl#>
@@ -53,7 +53,7 @@ public final class OntologySparqlTemplates {
 
     /** 以该类为 domain 的数据类型属性。 */
     public static String classAttributes(String localName) {
-        String iri = OntologyVocabulary.iri(localName);
+        String iri = OntologyVocabulary.resolveIri(localName);
         return """
                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
                 PREFIX owl: <http://www.w3.org/2002/07/owl#>
@@ -71,7 +71,7 @@ public final class OntologySparqlTemplates {
      * section ∈ hierarchy | relationship | attribute
      */
     public static String classNeighborhood(String localName) {
-        String iri = OntologyVocabulary.iri(localName);
+        String iri = OntologyVocabulary.resolveIri(localName);
         String ns = OntologyVocabulary.SOC;
         return """
                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -124,7 +124,7 @@ public final class OntologySparqlTemplates {
      * Builder：从种子类 + 选定关系/属性拼 SELECT（仍查 TBox 声明，不查业务行）。
      */
     public static String builderSelect(String seedClass, java.util.List<String> relations, java.util.List<String> attributes) {
-        String seed = OntologyVocabulary.iri(seedClass);
+        String seed = OntologyVocabulary.resolveIri(seedClass);
         StringBuilder where = new StringBuilder();
         where.append("  BIND(<").append(seed).append("> AS ?seedClass)\n");
         if (relations != null) {
@@ -135,9 +135,9 @@ public final class OntologySparqlTemplates {
                 }
                 String var = "?rel" + (i++);
                 where.append("  OPTIONAL { <")
-                        .append(OntologyVocabulary.iri(rel.trim()))
+                        .append(OntologyVocabulary.resolveIri(rel.trim()))
                         .append("> rdfs:domain ?seedClass . BIND(<")
-                        .append(OntologyVocabulary.iri(rel.trim()))
+                        .append(OntologyVocabulary.resolveIri(rel.trim()))
                         .append("> AS ")
                         .append(var)
                         .append(") }\n");
@@ -151,9 +151,9 @@ public final class OntologySparqlTemplates {
                 }
                 String var = "?attr" + (i++);
                 where.append("  OPTIONAL { <")
-                        .append(OntologyVocabulary.iri(attr.trim()))
+                        .append(OntologyVocabulary.resolveIri(attr.trim()))
                         .append("> rdfs:domain ?seedClass . BIND(<")
-                        .append(OntologyVocabulary.iri(attr.trim()))
+                        .append(OntologyVocabulary.resolveIri(attr.trim()))
                         .append("> AS ")
                         .append(var)
                         .append(") }\n");
