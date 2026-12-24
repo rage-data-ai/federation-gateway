@@ -10,6 +10,9 @@ public interface AskFeedbackStore {
 
     Optional<AskRun> findRun(String id);
 
+    /** 原子地将本人的 clarify 记录改为 resumed；仅首次领取成功。 */
+    boolean claimClarification(String runId, String userName);
+
     /**
      * 某用户的问数记录，按创建时间倒序。
      * {@code limit} ≤ 0 时不截断。

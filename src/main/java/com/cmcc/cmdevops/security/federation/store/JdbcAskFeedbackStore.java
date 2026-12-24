@@ -75,6 +75,14 @@ public class JdbcAskFeedbackStore implements AskFeedbackStore {
     }
 
     @Override
+    public boolean claimClarification(String runId, String userName) {
+        return jdbc.update("""
+                UPDATE fed_ask_run SET status = ?
+                WHERE id = ? AND user_name = ? AND status = ?
+                """, AskRun.RESUMED, runId, userName, AskRun.CLARIFY) == 1;
+    }
+
+    @Override
     public List<AskRun> listRunsByUser(String userName, int limit) {
         if (limit <= 0) {
             return jdbc.query(RUN_SELECT + " WHERE user_name = ? ORDER BY created_at DESC, id DESC",

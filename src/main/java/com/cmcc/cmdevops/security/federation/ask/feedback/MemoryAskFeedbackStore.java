@@ -25,6 +25,16 @@ public class MemoryAskFeedbackStore implements AskFeedbackStore {
     }
 
     @Override
+    public synchronized boolean claimClarification(String runId, String userName) {
+        AskRun run = runs.get(runId);
+        if (run == null || !run.userName().equals(userName) || !AskRun.CLARIFY.equals(run.status())) {
+            return false;
+        }
+        runs.put(runId, run.resumed());
+        return true;
+    }
+
+    @Override
     public synchronized List<AskRun> listRunsByUser(String userName, int limit) {
         return runs.values().stream()
                 .filter(run -> userName.equals(run.userName()))

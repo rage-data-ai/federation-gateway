@@ -7,23 +7,37 @@ import java.util.List;
  *
  * @param conversationId   同一段对话的多次问数传同一个 id；不传时每次问数自成一段
  * @param appId            保留字段（旧应用绑定）；AgentScope 路径忽略
- * @param selectedEntities 用户消歧选定的本体实体名；有值时保留原问题，从本体阶段带着选择继续往后跑
+ * @param selectedEntities 新问题的实体提示，或本次消歧选定的一个本体实体名
+ * @param resumeRunId      等待用户决策的上一次问数记录号
+ * @param confirm          是否接受该记录列出的口径；不能与消歧选择同时提交
  */
 public record AskRequest(
-        String question, List<Turn> history, String conversationId, String appId, List<String> selectedEntities) {
+        String question, List<Turn> history, String conversationId, String appId, List<String> selectedEntities,
+        String resumeRunId, boolean confirm) {
 
     public AskRequest {
         // history 允许含 null，由 AskRunRecorder 再过滤；这里不 List.copyOf，避免 NPE
         if (history == null) {
             history = List.of();
         }
-        selectedEntities = selectedEntities == null
-                ? List.of()
-                : selectedEntities.stream()
-                        .filter(s -> s != null && !s.isBlank())
-                        .map(String::strip)
-                        .distinct()
-                        .toList();
+        resumeRunId = resumeRunId == null || resumeRunId.isBlank() ? null : resumeRunId.strip();
+        if (selectedEntities == null) {
+            selectedEntities = List.of();
+        } else if (resumeRunId != null) {
+            // 续跑按原始选项校验，不能让去重或过滤掩盖多选。
+            selectedEntities = selectedEntities.stream().toList();
+        } else {
+            selectedEntities = selectedEntities.stream()
+                    .filter(s -> s != null && !s.isBlank())
+                    .map(String::strip)
+                    .distinct()
+                    .toList();
+        }
+    }
+
+    public AskRequest(String question, List<Turn> history, String conversationId, String appId,
+            List<String> selectedEntities) {
+        this(question, history, conversationId, appId, selectedEntities, null, false);
     }
 
     public AskRequest(String question, List<Turn> history) {
