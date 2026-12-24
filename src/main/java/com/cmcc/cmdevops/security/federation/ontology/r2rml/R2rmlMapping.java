@@ -10,7 +10,17 @@ public record R2rmlMapping(List<TriplesMap> maps) {
             String tableName,
             String sqlQuery,
             String classIri,
+            List<String> classIris,
             List<PredicateObject> properties) {
+
+        public TriplesMap(
+                String id,
+                String tableName,
+                String sqlQuery,
+                String classIri,
+                List<PredicateObject> properties) {
+            this(id, tableName, sqlQuery, classIri, classIri == null ? List.of() : List.of(classIri), properties);
+        }
     }
 
     public record PredicateObject(

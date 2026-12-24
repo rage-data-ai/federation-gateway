@@ -3,11 +3,9 @@ package com.cmcc.cmdevops.security.federation.ontology.r2rml;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.jena.rdf.model.Model;
 import org.apache.jena.rdf.model.ModelFactory;
@@ -66,9 +64,8 @@ public final class DirectMappingGenerator {
         }
         for (TableSnapshot table : tables) {
             Resource triplesMap = maps.get(table.key().toLowerCase(Locale.ROOT));
-            Set<String> fkColumns = fkColumns(table);
             for (ColumnSnapshot column : table.getColumns()) {
-                if (column.getName() == null || fkColumns.contains(column.getName().toLowerCase(Locale.ROOT))) {
+                if (column.getName() == null) {
                     continue;
                 }
                 Resource pom = model.createResource();
@@ -129,19 +126,6 @@ public final class DirectMappingGenerator {
     private static String mapIri(String base, TableSnapshot table) {
         return OntologyVocabulary.FED + "mapping/" + R2rmlIri.encode(table.getCatalog()) + "/"
                 + R2rmlIri.encode(table.getSchema()) + "/" + R2rmlIri.encode(table.getTable());
-    }
-
-    private static Set<String> fkColumns(TableSnapshot table) {
-        Set<String> columns = new LinkedHashSet<>();
-        if (table.getForeignKeys() == null) {
-            return columns;
-        }
-        for (ForeignKeySnapshot fk : table.getForeignKeys()) {
-            if (fk.getColumns() != null) {
-                fk.getColumns().forEach(column -> columns.add(column.toLowerCase(Locale.ROOT)));
-            }
-        }
-        return columns;
     }
 
     private static String parentKey(TableSnapshot child, ForeignKeySnapshot fk) {

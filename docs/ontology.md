@@ -45,7 +45,9 @@ TDB2 保存：
 
 `base` 默认 `https://cmdevops.cmcc.com/ontology/soc#`，可用 `federation.r2rml.base-iri` 修改。这类 IRI 在 `#` 之后含 `/`，Turtle 中写成完整 `<...>`。
 
-按 Stardog `VirtualGraphDataModelGenerator`：常量 `rdf:type` 对象声明为 `owl:Class`（`rr:class` 已展开）；常量谓词即属性 IRI；字面对象为 `owl:DatatypeProperty`；`rr:IRI` 对象为 `owl:ObjectProperty`。不写 ABox。上传的 R2RML 按其自身 IRI 推 TBox。
+按 Stardog `VirtualGraphDataModelGenerator`：常量 `rdf:type` 对象声明为 `owl:Class`。`rr:class` 与 predicate-object map 里谓词为 `rdf:type`、对象为常量类 IRI 的写法等价；同一 IRI 只声明一次，两个不同 IRI 则都保留为类。`rdf:type` 不会变成数据属性或对象属性。常量谓词即属性 IRI；字面对象为 `owl:DatatypeProperty`；`rr:IRI` 对象为 `owl:ObjectProperty`。不写 ABox。上传的 R2RML 按其自身 IRI 推 TBox。
+
+直接映射按 W3C Direct Mapping：每一列（含外键列）都生成 `owl:DatatypeProperty` 并投影 `fed:mappedColumn`；外键在父表位于本次映射范围内时另外生成 `owl:ObjectProperty` `#ref-{外键列}`。
 
 映射投影为 `fed:mappedTable`、`fed:mappedColumn`、`fed:joinFromColumn`、`fed:joinToColumn`。R2RML 原文不保存。冲突策略 `skip` / `overwrite` / `fail`，默认 `federation.r2rml.on-conflict=skip`。
 
@@ -56,8 +58,8 @@ TDB2 保存：
 | 关系型 | OWL |
 | --- | --- |
 | 表 | Class |
-| 非外键列 | DatatypeProperty + xsd 类型 |
-| 外键 | ObjectProperty |
+| 每一列（含外键列） | DatatypeProperty + xsd 类型 |
+| 外键 | 另加 ObjectProperty |
 | 枚举码值 | NamedIndividual |
 | 父子层级 | `rdfs:subClassOf`；传递关系用 `TransitiveProperty` |
 

@@ -2,6 +2,7 @@ package com.cmcc.cmdevops.security.federation.ontology.r2rml;
 
 import java.io.StringReader;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 import org.apache.jena.rdf.model.Model;
@@ -51,24 +52,29 @@ public final class R2rmlParser {
         String tableName = logical == null ? null : string(logical, R2rmlVocabulary.TABLE_NAME);
         String sqlQuery = logical == null ? null : string(logical, R2rmlVocabulary.SQL_QUERY);
         Resource subjectMap = map.getPropertyResourceValue(R2rmlVocabulary.SUBJECT_MAP);
-        String classIri = null;
+        LinkedHashSet<String> classIris = new LinkedHashSet<>();
         if (subjectMap != null) {
-            Resource clazz = subjectMap.getPropertyResourceValue(R2rmlVocabulary.CLASS);
-            if (clazz != null && clazz.isURIResource()) {
-                classIri = clazz.getURI();
+            for (Statement classStmt : subjectMap.listProperties(R2rmlVocabulary.CLASS).toList()) {
+                if (classStmt.getObject().isURIResource()) {
+                    classIris.add(classStmt.getResource().getURI());
+                }
             }
         }
         List<R2rmlMapping.PredicateObject> properties = new ArrayList<>();
         for (Statement pomStmt : map.listProperties(R2rmlVocabulary.PREDICATE_OBJECT_MAP).toList()) {
             Resource pom = pomStmt.getResource();
             String predicate = constantIri(pom, R2rmlVocabulary.PREDICATE, R2rmlVocabulary.PREDICATE_MAP);
-            if (predicate == null || RDF.type.getURI().equals(predicate)) {
+            if (predicate == null) {
                 continue;
             }
             Resource objectMap = pom.getPropertyResourceValue(R2rmlVocabulary.OBJECT_MAP);
-            RDFNode constantObject = pom.getProperty(R2rmlVocabulary.OBJECT) == null
-                    ? null
-                    : pom.getProperty(R2rmlVocabulary.OBJECT).getObject();
+            RDFNode constantObject = constantObject(pom, objectMap);
+            if (RDF.type.getURI().equals(predicate)) {
+                if (constantObject != null && constantObject.isURIResource()) {
+                    classIris.add(constantObject.asResource().getURI());
+                }
+                continue;
+            }
             boolean iriObject = false;
             String datatype = null;
             String column = null;
@@ -94,7 +100,19 @@ public final class R2rmlParser {
             properties.add(new R2rmlMapping.PredicateObject(
                     predicate, iriObject, datatype, column, parentMapId, joins));
         }
-        return new R2rmlMapping.TriplesMap(idOf(map), tableName, sqlQuery, classIri, properties);
+        List<String> classes = new ArrayList<>(classIris);
+        String classIri = classes.isEmpty() ? null : classes.get(0);
+        return new R2rmlMapping.TriplesMap(idOf(map), tableName, sqlQuery, classIri, classes, properties);
+    }
+
+    private static RDFNode constantObject(Resource pom, Resource objectMap) {
+        if (pom.getProperty(R2rmlVocabulary.OBJECT) != null) {
+            return pom.getProperty(R2rmlVocabulary.OBJECT).getObject();
+        }
+        if (objectMap != null && objectMap.getProperty(R2rmlVocabulary.CONSTANT) != null) {
+            return objectMap.getProperty(R2rmlVocabulary.CONSTANT).getObject();
+        }
+        return null;
     }
 
     private static String constantIri(Resource pom, org.apache.jena.rdf.model.Property shortcut,

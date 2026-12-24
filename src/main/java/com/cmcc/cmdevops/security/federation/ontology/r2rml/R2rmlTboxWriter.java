@@ -72,7 +72,7 @@ public final class R2rmlTboxWriter {
         Map<String, String> tableByMap = new LinkedHashMap<>();
         List<ResolvedMap> resolved = new ArrayList<>();
         for (R2rmlMapping.TriplesMap map : mapping.maps()) {
-            if (map.classIri() == null) {
+            if (map.classIris() == null || map.classIris().isEmpty()) {
                 diff.add(R2rmlDiff.Item.skipped(map.tableName(), "没有常量 rdf:type / rr:class，不产生 owl:Class"));
                 continue;
             }
@@ -96,8 +96,9 @@ public final class R2rmlTboxWriter {
         List<ResolvedMap> accepted = new ArrayList<>();
         for (ResolvedMap item : resolved) {
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
-            boolean iriExists = existing.concepts().stream().anyMatch(c -> item.map.classIri().equals(c.iri()));
-            boolean tableConflict = sameTable != null && !item.map.classIri().equals(sameTable.iri());
+            boolean iriExists = item.map.classIris().stream()
+                    .anyMatch(iri -> existing.concepts().stream().anyMatch(c -> iri.equals(c.iri())));
+            boolean tableConflict = sameTable != null && item.map.classIris().stream().noneMatch(sameTable.iri()::equals);
             if (tableConflict || iriExists) {
                 if (onConflict == OnConflict.FAIL) {
                     return new Plan(diff, true, "冲突: 表 " + item.table + " 或 IRI " + item.map.classIri() + " 已存在");
@@ -128,12 +129,19 @@ public final class R2rmlTboxWriter {
             String classIri = effectiveClass.get(item.map.id());
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
             boolean overwriteManual = onConflict == OnConflict.OVERWRITE && sameTable != null
-                    && !item.map.classIri().equals(sameTable.iri());
+                    && item.map.classIris().stream().noneMatch(sameTable.iri()::equals);
             writeClass(model, classIri, item, overwriteManual ? sameTable : null);
             if (overwriteManual) {
                 diff.add(R2rmlDiff.Item.overwritten(item.table, classIri));
             } else {
                 diff.add(R2rmlDiff.Item.added(item.table, classIri));
+            }
+            for (String extraClass : item.map.classIris()) {
+                if (extraClass.equals(item.map.classIri()) || extraClass.equals(classIri)) {
+                    continue;
+                }
+                writeClass(model, extraClass, item, null);
+                diff.add(R2rmlDiff.Item.added(item.table, extraClass));
             }
             for (R2rmlMapping.PredicateObject property : item.map.properties()) {
                 if (property.iriObject()) {

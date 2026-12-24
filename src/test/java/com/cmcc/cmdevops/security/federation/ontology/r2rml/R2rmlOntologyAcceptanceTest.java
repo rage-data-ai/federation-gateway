@@ -66,6 +66,7 @@ class R2rmlOntologyAcceptanceTest {
         Snapshot snapshot = repository.snapshot();
         String empClass = R2rmlIri.classIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp");
         String salary = R2rmlIri.datatypePropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", "salary");
+        String deptId = R2rmlIri.datatypePropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", "dept_id");
         String ref = R2rmlIri.objectPropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", List.of("dept_id"));
 
         Concept emp = snapshot.concepts().stream().filter(c -> empClass.equals(c.iri())).findFirst().orElseThrow();
@@ -75,6 +76,9 @@ class R2rmlOntologyAcceptanceTest {
         Attribute salaryAttr = snapshot.attributes().stream().filter(a -> salary.equals(a.iri())).findFirst().orElseThrow();
         assertEquals(empClass, salaryAttr.domain());
         assertEquals("salary", salaryAttr.column());
+        Attribute deptIdAttr = snapshot.attributes().stream().filter(a -> deptId.equals(a.iri())).findFirst().orElseThrow();
+        assertEquals(empClass, deptIdAttr.domain());
+        assertEquals("dept_id", deptIdAttr.column());
 
         Relation rel = snapshot.relations().stream().filter(r -> ref.equals(r.iri())).findFirst().orElseThrow();
         assertEquals(empClass, rel.domain());
@@ -169,6 +173,20 @@ class R2rmlOntologyAcceptanceTest {
         Snapshot snapshot = repository.snapshot();
         assertTrue(snapshot.concepts().stream().anyMatch(c -> classIri.equals(c.iri())));
         assertTrue(snapshot.attributes().stream().anyMatch(a -> "http://example.org/salary".equals(a.iri())));
+    }
+
+    @Test
+    void foreignKeyColumnStillGetsDatatypePropertyWhenParentOutOfScope() {
+        service.generate(new R2rmlOntologyService.GenerateRequest("ck81", "pangu", List.of("emp"), null, false));
+        Snapshot snapshot = repository.snapshot();
+        String deptId = R2rmlIri.datatypePropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", "dept_id");
+        String ref = R2rmlIri.objectPropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", List.of("dept_id"));
+        Attribute attr = snapshot.attributes().stream().filter(a -> deptId.equals(a.iri())).findFirst().orElseThrow();
+        assertEquals("dept_id", attr.column());
+        assertTrue(snapshot.relations().stream().noneMatch(r -> ref.equals(r.iri())));
+        int lexicon = BusinessContextBuilder.lexicon(snapshot).size();
+        assertEquals(lexicon, terms.count());
+        assertTrue(terms.search("dept_id", 8).stream().anyMatch(hit -> deptId.equals(hit.iri())));
     }
 
     @Test

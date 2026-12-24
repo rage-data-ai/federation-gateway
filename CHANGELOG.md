@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- 直接映射为外键列同时生成数据属性；R2RML 解析同时识别 `rr:class` 与常量 `rdf:type` 类声明
 - 令牌吊销 Redis 客户端改用 Jedis 8 的 `RedisClient`，适配 Spring Boot 4.2 解析到的 Jedis 8（`JedisPooled` 已移除）
 
 ### Added

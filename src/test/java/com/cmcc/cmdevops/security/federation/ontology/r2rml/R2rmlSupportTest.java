@@ -127,6 +127,110 @@ class R2rmlSupportTest {
         assertTrue(generated.notes().stream().anyMatch(item -> item.reason().contains("外键父表")));
         R2rmlMapping mapping = R2rmlParser.parse(generated.r2rml());
         assertEquals(1, mapping.maps().size());
+        String deptId = R2rmlIri.datatypePropertyIri(OntologyVocabulary.SOC, "ck81", "pangu", "emp", "dept_id");
+        assertTrue(mapping.maps().get(0).properties().stream().anyMatch(p -> deptId.equals(p.predicateIri()) && !p.iriObject()));
+        assertTrue(mapping.maps().get(0).properties().stream().noneMatch(R2rmlMapping.PredicateObject::iriObject));
+    }
+
+    @Test
+    void parserRecognizesRrClassAndRdfTypeClassDeclarations() {
+        R2rmlMapping rrClass = R2rmlParser.parse("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:class <http://example.org/Emp> ] ;
+                  rr:predicateObjectMap [
+                    rr:predicate <http://example.org/name> ;
+                    rr:objectMap [ rr:column "name" ]
+                  ] .
+                """);
+        assertEquals(List.of("http://example.org/Emp"), rrClass.maps().get(0).classIris());
+
+        R2rmlMapping rdfTypeObject = R2rmlParser.parse("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:template "http://example.org/{id}" ] ;
+                  rr:predicateObjectMap [
+                    rr:predicate rdf:type ;
+                    rr:object <http://example.org/Emp>
+                  ] ;
+                  rr:predicateObjectMap [
+                    rr:predicate <http://example.org/name> ;
+                    rr:objectMap [ rr:column "name" ]
+                  ] .
+                """);
+        assertEquals(List.of("http://example.org/Emp"), rdfTypeObject.maps().get(0).classIris());
+        assertEquals(1, rdfTypeObject.maps().get(0).properties().size());
+        assertEquals("http://example.org/name", rdfTypeObject.maps().get(0).properties().get(0).predicateIri());
+
+        R2rmlMapping rdfTypeMaps = R2rmlParser.parse("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:template "http://example.org/{id}" ] ;
+                  rr:predicateObjectMap [
+                    rr:predicateMap [ rr:constant rdf:type ] ;
+                    rr:objectMap [ rr:constant <http://example.org/Emp> ]
+                  ] .
+                """);
+        assertEquals("http://example.org/Emp", rdfTypeMaps.maps().get(0).classIri());
+        assertTrue(rdfTypeMaps.maps().get(0).properties().isEmpty());
+
+        R2rmlMapping same = R2rmlParser.parse("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:class <http://example.org/Emp> ] ;
+                  rr:predicateObjectMap [ rr:predicate rdf:type ; rr:object <http://example.org/Emp> ] .
+                """);
+        assertEquals(List.of("http://example.org/Emp"), same.maps().get(0).classIris());
+
+        R2rmlMapping both = R2rmlParser.parse("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:class <http://example.org/Emp> ] ;
+                  rr:predicateObjectMap [ rr:predicate rdf:type ; rr:object <http://example.org/Staff> ] .
+                """);
+        assertEquals(List.of("http://example.org/Emp", "http://example.org/Staff"), both.maps().get(0).classIris());
+    }
+
+    @Test
+    void importRdfTypeClassWritesOwlClassWithoutTurningTypeIntoProperty() {
+        service.importMapping(new R2rmlOntologyService.ImportRequest("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.emp" ] ;
+                  rr:subjectMap [ rr:template "http://example.org/{id}" ] ;
+                  rr:predicateObjectMap [ rr:predicate rdf:type ; rr:object <http://example.org/Emp> ] ;
+                  rr:predicateObjectMap [
+                    rr:predicate <http://example.org/name> ;
+                    rr:objectMap [ rr:column "name" ]
+                  ] .
+                """, null, null, "skip"));
+        var snapshot = repository.snapshot();
+        assertTrue(snapshot.concepts().stream().anyMatch(c -> "http://example.org/Emp".equals(c.iri())));
+        assertTrue(snapshot.attributes().stream().anyMatch(a -> "http://example.org/name".equals(a.iri())));
+        assertTrue(snapshot.attributes().stream().noneMatch(a -> a.iri().contains("rdf-syntax-ns#type")));
+        assertTrue(snapshot.relations().stream().noneMatch(r -> r.iri().contains("rdf-syntax-ns#type")));
+
+        service.importMapping(new R2rmlOntologyService.ImportRequest("""
+                @prefix rr: <http://www.w3.org/ns/r2rml#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <http://example.org/m2> a rr:TriplesMap ;
+                  rr:logicalTable [ rr:tableName "ck81.pangu.dept" ] ;
+                  rr:subjectMap [ rr:class <http://example.org/Dept> ] ;
+                  rr:predicateObjectMap [ rr:predicate rdf:type ; rr:object <http://example.org/Org> ] .
+                """, null, null, "skip"));
+        var both = repository.snapshot();
+        assertTrue(both.concepts().stream().anyMatch(c -> "http://example.org/Dept".equals(c.iri())));
+        assertTrue(both.concepts().stream().anyMatch(c -> "http://example.org/Org".equals(c.iri())));
     }
 
     @Test
