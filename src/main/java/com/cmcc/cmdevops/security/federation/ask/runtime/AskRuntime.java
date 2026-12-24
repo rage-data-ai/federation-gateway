@@ -1,9 +1,8 @@
 package com.cmcc.cmdevops.security.federation.ask.runtime;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +37,7 @@ public class AskRuntime {
     private static final Logger log = LoggerFactory.getLogger(AskRuntime.class);
     private static final double DEFAULT_KNOWLEDGE_SHORT_CIRCUIT = 0.92;
 
-    private final AskAgentTools tools;
+    private final Supplier<AskAgentTools> newTools;
     private final AskDag dag;
     private final AskFeedbackStore feedbackStore;
 
@@ -74,65 +73,59 @@ public class AskRuntime {
             AskInsightTool insightTool) {
         this.feedbackStore = feedbackStore;
         OntologyEntityViews views = new OntologyEntityViews(ontologyQuery);
-        this.tools = new AskAgentTools(
-                ontologyTools,
-                views,
-                ontologyQuery,
-                queryService,
-                mapper,
-                metadataStore,
-                verifier,
-                properties.getAsk().getMinConfidence(),
-                knowledge,
-                prompts);
-        this.tools.setFewShotTopK(properties.getAsk().getFewShotTopK());
-        this.dag = new AskDag(this.tools, insightTool, DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
+        // 图可共享，工具持有本轮监听器、SQL 范围和查询结果，不能在请求之间复用。
+        this.newTools = () -> {
+            AskAgentTools tools = new AskAgentTools(ontologyTools, views, ontologyQuery, queryService, mapper,
+                    metadataStore, verifier, properties.getAsk().getMinConfidence(), knowledge, prompts);
+            tools.setFewShotTopK(properties.getAsk().getFewShotTopK());
+            return tools;
+        };
+        this.dag = new AskDag(insightTool, DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
     }
 
     public AnswerabilityChecker.Answerability answerability(String question) {
-        return tools.executeAnswerability(question);
+        return newTools.get().executeAnswerability(question);
     }
 
     public void ask(AskRequest request, AskListener listener) {
-        if (request == null || request.question() == null || request.question().isBlank()) {
-            throw new IllegalArgumentException("问题不能为空");
-        }
-        AskRunRecorder recorder = new AskRunRecorder(
-                request, GatewayUser.current().name(), listener, System.currentTimeMillis());
+        String user = GatewayUser.current().name();
+        AskResume resume = AskResume.resolve(request, user, feedbackStore);
+        AskRunRecorder recorder = new AskRunRecorder(request, user, listener, System.currentTimeMillis());
+        recorder.setFewShotExamples(resume.fewShotExamples());
+        AskDag.Reply reply;
         try {
-            Set<String> selected = request.selectedEntities() == null
-                    ? Set.of()
-                    : new java.util.LinkedHashSet<>(request.selectedEntities());
-            runAsk(request.question().strip(), selected, recorder);
+            boolean continuing = request.resumeRunId() != null || !resume.selectedEntities().isEmpty();
+            Map<String, Object> run = new LinkedHashMap<>();
+            run.put("runId", recorder.id());
+            run.put("conversationId", recorder.conversationId());
+            run.put("orchestrator", "spring_ai_alibaba");
+            run.put("selectedEntities", resume.selectedEntities());
+            run.put("confirm", request.confirm());
+            if (continuing) {
+                run.put("resumeFrom", "ontology_align");
+            }
+            if (request.resumeRunId() != null) {
+                run.put("resumeRunId", request.resumeRunId());
+            }
+            recorder.emit("run", run);
+            reply = dag.run(request.question().strip(), resume, continuing, newTools.get(), recorder);
         } catch (RuntimeException e) {
-            recorder.failed(e);
-            recorder.emit("error", Map.of("message", e.getMessage() == null ? e.toString() : e.getMessage()));
-        } finally {
-            saveRun(recorder);
+            log.warn("问数流程失败 runId={}", recorder.id(), e);
+            reply = new AskDag.Reply("error", Map.of("message", "问数流程执行失败，请重新提问"));
         }
-    }
-
-    private void runAsk(String question, Set<String> selectedEntities, AskRunRecorder recorder) {
-        Map<String, Object> run = new LinkedHashMap<>();
-        run.put("runId", recorder.id());
-        run.put("conversationId", recorder.conversationId());
-        run.put("orchestrator", "spring_ai_alibaba");
-        if (selectedEntities != null && !selectedEntities.isEmpty()) {
-            run.put("selectedEntities", List.copyOf(selectedEntities));
-            run.put("resumeFrom", "ontology_align");
-        }
-        recorder.emit("run", run);
-        dag.run(question, selectedEntities, recorder);
-    }
-
-    private void saveRun(AskRunRecorder recorder) {
-        if (feedbackStore == null) {
-            return;
-        }
+        // 先持久化决策点再发送按钮，避免用户点击时父记录尚不可见。
+        recorder.recordTerminal(reply.event(), reply.payload());
         try {
-            feedbackStore.saveRun(recorder.toRun(System.currentTimeMillis()));
+            if (feedbackStore != null) {
+                feedbackStore.saveRun(recorder.toRun(System.currentTimeMillis()));
+            }
         } catch (RuntimeException e) {
             log.warn("问数记录保存失败 runId={}: {}", recorder.id(), e.toString());
+            if ("clarify".equals(reply.event())) {
+                listener.emit("error", Map.of("message", "未能保存澄清记录，请重新提问"));
+                return;
+            }
         }
+        listener.emit(reply.event(), reply.payload());
     }
 }

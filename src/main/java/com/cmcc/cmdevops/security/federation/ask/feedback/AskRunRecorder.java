@@ -35,6 +35,7 @@ public final class AskRunRecorder implements AskListener {
     private final Map<String, Object> evidence = new LinkedHashMap<>();
     private final List<Object> sqls = new ArrayList<>();
     private final List<Object> nodeRuns = new ArrayList<>();
+    private List<?> fewShotExamples = List.of();
     private String status;
     private String answer;
     private String sql;
@@ -61,16 +62,20 @@ public final class AskRunRecorder implements AskListener {
         return conversationId;
     }
 
+    /** 续跑跳过知识检索，再次等待用户决策时沿用上次示例。 */
+    public void setFewShotExamples(List<Map<String, Object>> examples) {
+        fewShotExamples = List.copyOf(examples);
+    }
+
     @Override
     public void emit(String event, Object data) {
         capture(event, data);
         delegate.emit(event, data);
     }
 
-    /** 问数中途抛出异常时调用。 */
-    public void failed(RuntimeException e) {
-        status = AskRun.ERROR;
-        error = e.getMessage() == null ? e.toString() : e.getMessage();
+    /** 终态先记录，待运行落库后由调用方发送。 */
+    public void recordTerminal(String event, Map<String, Object> payload) {
+        capture(event, payload);
     }
 
     public AskRun toRun(long now) {
@@ -80,14 +85,25 @@ public final class AskRunRecorder implements AskListener {
         if (!nodeRuns.isEmpty()) {
             evidence.put("nodeRuns", List.copyOf(nodeRuns));
         }
+        Map<String, Object> snapshot = new LinkedHashMap<>(evidence);
+        if (AskRun.CLARIFY.equals(status)) {
+            snapshot.put("fewShotExamples", fewShotExamples);
+        }
         return new AskRun(id, conversationId, userName, appId, question, history,
-                status == null ? AskRun.ERROR : status, answer, sql, new LinkedHashMap<>(evidence),
+                status == null ? AskRun.ERROR : status, answer, sql, snapshot,
                 status == null && error == null ? "问数没有产生回答" : error,
                 startedAt, Math.max(0, now - startedAt));
     }
 
     private void capture(String event, Object data) {
         switch (event) {
+            case "run" -> {
+                if (data instanceof Map<?, ?> payload) {
+                    copy(payload, "resumeRunId");
+                    copy(payload, "selectedEntities");
+                    copy(payload, "confirm");
+                }
+            }
             case "align", "ontology" -> {
                 if (data instanceof Map<?, ?> payload) {
                     if (payload.get("context") instanceof BusinessContext context) {
@@ -106,6 +122,11 @@ public final class AskRunRecorder implements AskListener {
             case "sql" -> sqls.add(data);
             case "node_finish" -> {
                 if (data instanceof Map<?, ?> payload) {
+                    if ("knowledge".equals(payload.get("nodeId"))
+                            && payload.get("outputs") instanceof Map<?, ?> outputs
+                            && outputs.get("fewShotExamples") instanceof List<?> examples) {
+                        fewShotExamples = List.copyOf(examples);
+                    }
                     Map<String, Object> run = new LinkedHashMap<>();
                     run.put("nodeId", payload.get("nodeId"));
                     run.put("title", payload.get("title"));
@@ -132,6 +153,7 @@ public final class AskRunRecorder implements AskListener {
                     answer = text(textAnswer);
                     sql = text(payload.get("sql"));
                     copy(payload, "caliber");
+                    copy(payload, "partial");
                     copy(payload, "steps");
                     copy(payload, "columns");
                     copy(payload, "rowCount");

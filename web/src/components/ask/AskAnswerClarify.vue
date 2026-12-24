@@ -1,12 +1,8 @@
 <script setup lang="ts">
-import { SOURCE_LABEL, cell } from '../../composables/useAskStream'
+import { SOURCE_LABEL, cell, type AskClarify, type AskDecision } from '../../composables/useAskStream'
 
 defineProps<{
-  clarify?: {
-    question?: string
-    options?: string[]
-    entities?: string[]
-  } | null
+  clarify?: AskClarify | null
   answer?: {
     answer?: string
     columns?: Array<{ name: string }>
@@ -16,29 +12,48 @@ defineProps<{
     steps?: string[]
     sql?: string
   } | null
-  busy?: boolean
+  resumed?: boolean
   canReply?: boolean
 }>()
 
 defineEmits<{
-  pick: [opt: string, index: number]
+  decide: [choice: AskDecision]
 }>()
 </script>
 
 <template>
-  <div v-if="clarify" class="clarify" role="group" :aria-label="clarify.question || '澄清选项'">
-    <p>{{ clarify.question }}</p>
-    <div class="options">
+  <div v-if="clarify" class="clarify" role="group" :aria-label="clarify.message">
+    <p>
+      <strong v-if="resumed">已处理</strong>
+      <strong v-else-if="clarify.action === 'revise'">需补充</strong>
+      <strong v-else-if="!canReply">仅供查看</strong>
+      <strong v-else>{{ clarify.action === 'confirm' ? '待确认' : '请选择一项' }}</strong>
+      {{ clarify.message }}
+    </p>
+    <ul v-if="clarify.definitions.length" aria-label="本次口径">
+      <li v-for="(definition, idx) in clarify.definitions" :key="idx">{{ definition }}</li>
+    </ul>
+    <div v-if="canReply && clarify.action === 'select'" class="options">
       <button
-        v-for="(opt, idx) in clarify.options"
-        :key="`${opt}-${idx}`"
+        v-for="item in clarify.candidates"
+        :key="item.name"
         type="button"
-        :disabled="busy || !canReply"
-        @click="$emit('pick', opt, idx)"
+        @click="$emit('decide', { action: 'select', name: item.name })"
       >
-        {{ opt }}
+        {{ item.label }}
       </button>
     </div>
+    <button
+      v-else-if="canReply && clarify.action === 'confirm'"
+      type="button"
+      class="primary"
+      @click="$emit('decide', { action: 'confirm' })"
+    >
+      确认本次口径并继续
+    </button>
+    <p v-else-if="clarify.candidates.length" class="hint">
+      {{ clarify.candidates.map(item => item.label).join('、') }}
+    </p>
   </div>
 
   <div v-if="answer" class="answer" aria-live="polite">
@@ -89,8 +104,44 @@ defineEmits<{
   background: var(--panel);
 }
 
-.clarify p {
-  margin: 0 0 10px;
+.clarify {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.clarify p,
+.clarify ul {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.clarify ul {
+  padding-left: 1.4em;
+}
+
+.clarify strong,
+.clarify .hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.clarify strong {
+  margin-right: 6px;
+}
+
+.clarify button {
+  padding: 5px 10px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.options button:hover {
+  border-color: var(--accent-2);
 }
 
 .options {

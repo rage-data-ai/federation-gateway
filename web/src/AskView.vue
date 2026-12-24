@@ -11,6 +11,7 @@ import {
   STAGE_LABEL,
   SQL_STATUS,
   lastStage,
+  userMessage,
   useAskStream
 } from './composables/useAskStream'
 import { useAskLlmStatus } from './composables/useAskLlmStatus'
@@ -40,6 +41,7 @@ const {
   busy,
   scroller,
   send,
+  canResume,
   resolveClarify,
   stop,
   clearTurns,
@@ -130,14 +132,6 @@ function onConversationDeleted(conversationId: string) {
         <h2>智能问数</h2>
         <p class="hint">用业务语言提问：按 Dify 风格 DAG 逐步执行，每块都有输入/输出参数；口径缺失时会先澄清。</p>
         <p v-if="statusError" class="err" role="alert">{{ statusError }}</p>
-        <p v-else-if="needsKey" class="err" role="status">
-          已选择 {{ status?.model }}，还差 API Key。
-          <button class="link" type="button" @click="openLlmSettings">去填写</button>
-        </p>
-        <p v-else-if="status && !ready" class="err" role="status">
-          还没有配置大模型。
-          <button class="link" type="button" @click="openLlmSettings">去配置</button>
-        </p>
         <div class="samples" role="group" aria-label="默认问题">
           <p class="hint" id="ask-samples-hint">默认问题</p>
           <button
@@ -145,7 +139,7 @@ function onConversationDeleted(conversationId: string) {
             :key="item"
             class="ghost"
             type="button"
-            :disabled="!ready"
+            :disabled="busy"
             :aria-describedby="'ask-samples-hint'"
             @click="send(item)"
           >
@@ -155,7 +149,7 @@ function onConversationDeleted(conversationId: string) {
       </div>
 
       <article v-for="(turn, idx) in turns" :key="idx" class="turn" :aria-label="`回合 ${idx + 1}`">
-        <p class="question">{{ turn.question }}</p>
+        <p class="question">{{ userMessage(turn, turns[idx - 1]) }}</p>
 
         <div class="reply">
           <div class="trace-head">
@@ -295,9 +289,9 @@ function onConversationDeleted(conversationId: string) {
           <AskAnswerClarify
             :clarify="turn.clarify"
             :answer="turn.answer"
-            :busy="busy"
-            :can-reply="idx === turns.length - 1"
-            @pick="(opt, idx) => resolveClarify(opt, idx)"
+            :resumed="turn.resumed"
+            :can-reply="canResume(turn)"
+            @decide="resolveClarify(turn, $event)"
           />
           <AskFeedback
             v-if="turn.done && turn.runId"
@@ -311,16 +305,18 @@ function onConversationDeleted(conversationId: string) {
     </div>
     </div>
 
+    <p v-if="view === 'chat' && status && !ready" id="ask-limit" class="hint limit" role="status">
+      {{ needsKey ? `${status.model} 未填写 API Key` : '未配置大模型' }}，仍可提问。当前仅支持本体与元数据检查，不执行 SQL。
+    </p>
     <footer v-show="view === 'chat'" class="composer" role="region" aria-label="提问区">
       <label class="sr-only" for="ask-draft">问题输入</label>
       <textarea
         id="ask-draft"
         v-model="draft"
         rows="2"
-        :disabled="!ready && !!status"
         placeholder="用业务语言提问。Enter 发送，Shift+Enter 换行"
         aria-label="问题输入"
-        :aria-invalid="status && !ready ? 'true' : undefined"
+        :aria-describedby="status && !ready ? 'ask-limit' : undefined"
         @keydown="onKey"
       />
       <div class="composer-actions">
@@ -329,7 +325,7 @@ function onConversationDeleted(conversationId: string) {
           v-else
           class="primary"
           type="button"
-          :disabled="!draft.trim() || (!ready && !!status)"
+          :disabled="!draft.trim()"
           aria-label="发送问题"
           @click="send()"
         >
@@ -446,6 +442,7 @@ function onConversationDeleted(conversationId: string) {
   background: var(--accent);
   color: #fff;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .reply {
@@ -597,6 +594,12 @@ function onConversationDeleted(conversationId: string) {
 .sql {
   margin: 4px 0;
   font-size: 12px;
+}
+
+.limit {
+  margin: 0;
+  padding: 6px 20px;
+  font-size: 13px;
 }
 
 .composer {
