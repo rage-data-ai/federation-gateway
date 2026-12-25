@@ -7,7 +7,15 @@ export default defineConfig({
     host: true,
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:18080'
+      '/api': {
+        target: 'http://localhost:18080',
+        configure(proxy) {
+          proxy.on('proxyReq', (proxyReq) => {
+            // 控制台和 /api 对浏览器是同源；转发 Origin 会让网关按跨域拒绝局域网地址。
+            proxyReq.removeHeader('origin')
+          })
+        }
+      }
     }
   },
   test: {
@@ -15,4 +23,3 @@ export default defineConfig({
     exclude: ['**/node_modules/**', '**/e2e/**', '**/dist/**']
   }
 })
-

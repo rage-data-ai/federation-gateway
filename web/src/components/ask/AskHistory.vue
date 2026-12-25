@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { deleteAskConversation, getAskConversation, listAskConversations } from '../../api'
+import { deleteAllAskConversations, deleteAskConversation, getAskConversation, listAskConversations } from '../../api'
 import type { AskConversationSummary, AskRunView } from '../../types'
 import { errMessage } from '../../types'
 
@@ -8,18 +8,21 @@ const props = defineProps<{
   activeId: string
   /** 问数刚结束时由父组件递增，用来刷新列表。 */
   revision: number
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{
   select: [views: AskRunView[], conversationId: string]
   create: []
   deleted: [conversationId: string]
+  cleared: []
 }>()
 
 const items = ref<AskConversationSummary[]>([])
 const loading = ref(false)
 const opening = ref('')
 const deleting = ref('')
+const clearing = ref(false)
 const error = ref('')
 
 onMounted(load)
@@ -38,7 +41,7 @@ async function load() {
 }
 
 async function open(item: AskConversationSummary) {
-  if (opening.value || deleting.value || item.conversationId === props.activeId) {
+  if (opening.value || deleting.value || clearing.value || item.conversationId === props.activeId) {
     return
   }
   opening.value = item.conversationId
@@ -56,7 +59,7 @@ async function open(item: AskConversationSummary) {
 async function remove(item: AskConversationSummary, event: Event) {
   event.stopPropagation()
   event.preventDefault()
-  if (opening.value || deleting.value) {
+  if (opening.value || deleting.value || clearing.value) {
     return
   }
   const title = item.title.trim() || '这段对话'
@@ -73,6 +76,26 @@ async function remove(item: AskConversationSummary, event: Event) {
     error.value = errMessage(e)
   } finally {
     deleting.value = ''
+  }
+}
+
+async function clearAll() {
+  if (opening.value || deleting.value || clearing.value || props.busy || !items.value.length) {
+    return
+  }
+  if (!confirm('清空全部对话历史？删除后不可恢复。')) {
+    return
+  }
+  clearing.value = true
+  error.value = ''
+  try {
+    await deleteAllAskConversations()
+    items.value = []
+    emit('cleared')
+  } catch (e) {
+    error.value = errMessage(e)
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -100,7 +123,18 @@ defineExpose({ load })
   <aside class="history" aria-label="对话历史">
     <div class="top">
       <h2>历史</h2>
-      <button class="tiny" type="button" title="新对话" @click="emit('create')">新对话</button>
+      <div class="actions">
+        <button
+          class="tiny danger"
+          type="button"
+          title="清空全部历史"
+          :disabled="!items.length || !!opening || !!deleting || clearing || busy"
+          @click="clearAll"
+        >
+          {{ clearing ? '清空中…' : '清空' }}
+        </button>
+        <button class="tiny" type="button" title="新对话" @click="emit('create')">新对话</button>
+      </div>
     </div>
     <p v-if="error" class="err" role="alert">{{ error }}</p>
     <p v-else-if="loading && !items.length" class="hint" role="status">加载中…</p>
@@ -112,7 +146,7 @@ defineExpose({ load })
           class="item"
           :class="{ active: item.conversationId === activeId, busy: opening === item.conversationId }"
           :aria-current="item.conversationId === activeId ? 'true' : undefined"
-          :disabled="!!opening || !!deleting"
+          :disabled="!!opening || !!deleting || clearing"
           @click="open(item)"
         >
           <span class="title">{{ item.title }}</span>
@@ -126,7 +160,7 @@ defineExpose({ load })
           type="button"
           title="删除对话"
           :aria-label="`删除对话：${item.title}`"
-          :disabled="!!opening || !!deleting"
+          :disabled="!!opening || !!deleting || clearing"
           @click="remove(item, $event)"
         >
           {{ deleting === item.conversationId ? '…' : '删' }}
@@ -155,6 +189,12 @@ defineExpose({ load })
   justify-content: space-between;
   gap: 8px;
   padding: 0 4px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 h2 {

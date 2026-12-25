@@ -53,7 +53,7 @@ public final class AnswerabilityChecker {
                     : "可分析的对象包括：" + String.join("、", labels);
         } else {
             suggestion = "可部分覆盖：" + context.concepts().stream()
-                    .map(c -> c.labelZh() == null || c.labelZh().isBlank() ? c.name() : c.labelZh())
+                    .map(c -> AskLabels.displayOrFallback(c.labelZh(), c.name()))
                     .collect(Collectors.joining("、"))
                     + "；缺口：" + String.join("；", gaps.stream().distinct().limit(5).toList());
         }

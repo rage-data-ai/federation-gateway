@@ -61,6 +61,12 @@ public class AskFeedbackController {
         return Map.of("success", true);
     }
 
+    /** 删除当前用户的全部问答历史。 */
+    @DeleteMapping("/conversations")
+    public Map<String, Object> deleteAllConversations() {
+        return Map.of("success", true, "deleted", service.deleteAllConversations());
+    }
+
     @GetMapping("/runs/{id}")
     public RunView run(@PathVariable("id") String id) {
         return service.run(id);

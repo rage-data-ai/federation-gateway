@@ -24,6 +24,7 @@ public final class OntologyIndex {
     public final Map<String, Relation> relations;
     public final Map<String, Axiom> defined;
     public final Map<String, Code> codes;
+    private final List<Attribute> attributeList;
 
     private final Map<String, List<Concept>> conceptsByName;
     private final Map<String, List<Attribute>> attributesByName;
@@ -42,6 +43,7 @@ public final class OntologyIndex {
         relationsByName = byName(snapshot.relations(), Relation::name);
         definedByName = byName(snapshot.axioms(), Axiom::name);
         codesByName = byName(snapshot.codes(), Code::name);
+        attributeList = snapshot.attributes() == null ? List.of() : snapshot.attributes();
         putUniqueNames(concepts, conceptsByName);
         putUniqueNames(attributes, attributesByName);
         putUniqueNames(relations, relationsByName);
@@ -173,7 +175,7 @@ public final class OntologyIndex {
     public String labelOf(String name) {
         Concept concept = concept(name);
         if (concept != null) {
-            return concept.labelZh();
+            return com.cmcc.cmdevops.security.federation.ask.AskLabels.concept(concept, attributeList);
         }
         Attribute attribute = attribute(name);
         if (attribute != null) {

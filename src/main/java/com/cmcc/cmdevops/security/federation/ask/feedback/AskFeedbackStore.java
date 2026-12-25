@@ -29,6 +29,13 @@ public interface AskFeedbackStore {
      */
     int deleteRunsByConversation(String userName, String conversationId);
 
+    /**
+     * 删除某用户的全部问数记录。
+     *
+     * @return 实际删除的条数
+     */
+    int deleteRunsByUser(String userName);
+
     /** 同一用户对同一次问数只保留一条评价；{@code rating} 为 null 时撤销。 */
     void rate(String runId, String userName, String rating, long now);
 

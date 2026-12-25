@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onServerPrefetch, ref, watch } from 'vue'
+import { getOntology } from './api'
+import { askSamples } from './askSamples'
 import AskAnswerClarify from './components/ask/AskAnswerClarify.vue'
 import AskFeedback from './components/ask/AskFeedback.vue'
 import AskHistory from './components/ask/AskHistory.vue'
@@ -7,7 +9,6 @@ import AskKnowledge from './components/ask/AskKnowledge.vue'
 import AskPrompts from './components/ask/AskPrompts.vue'
 import AskSuggestions from './components/ask/AskSuggestions.vue'
 import {
-  SAMPLES,
   STAGE_LABEL,
   SQL_STATUS,
   lastStage,
@@ -34,11 +35,13 @@ function nodeSummary(run: AskNodeRun): string {
   if (run.status !== 'ok') return ''
   switch (run.nodeId) {
     case 'knowledge':
+      if (out.guidance === true) return '这个问题与问数无关，已说明如何提问'
       if (run.outcome === 'answered') return '直接采用已审核的知识库回答'
       if (out.hitCount === 0) return '未命中，继续匹配本体'
       if (typeof out.hitCount === 'number') return `命中 ${out.hitCount} 条，继续匹配本体`
       break
     case 'ontology_align': {
+      if (out.guidance === true) return '这个问题与问数无关，已说明如何提问'
       if (out.status === 'ambiguous') return '匹配到多个业务对象，等待用户选择'
       if (Array.isArray(out.concepts) && out.concepts.length) {
         return `已匹配：${out.concepts.slice(0, 3).join('、')}${out.concepts.length > 3 ? '等' : ''}`
@@ -86,6 +89,8 @@ const VIEWS = [
 ] as const
 const view = ref<(typeof VIEWS)[number]['key']>('chat')
 const historyRevision = ref(0)
+const samples = ref<string[]>([])
+const samplesReady = ref(false)
 const activeConversationId = computed(
   () => turns.value.find((turn) => turn.conversationId)?.conversationId || ''
 )
@@ -94,6 +99,31 @@ watch(busy, (now, was) => {
   if (was && !now && turns.value.some((turn) => turn.runId)) {
     historyRevision.value += 1
   }
+})
+
+watch(
+  () => turns.value.length,
+  (count) => {
+    if (count === 0) {
+      void loadSamples()
+    }
+  }
+)
+
+async function loadSamples() {
+  samplesReady.value = false
+  try {
+    samples.value = askSamples(await getOntology())
+  } catch {
+    samples.value = []
+  } finally {
+    samplesReady.value = true
+  }
+}
+
+onServerPrefetch(loadSamples)
+onMounted(() => {
+  void loadSamples()
 })
 
 function openConversation(views: AskRunView[]) {
@@ -108,6 +138,11 @@ function onConversationDeleted(conversationId: string) {
   if (conversationId && conversationId === activeConversationId.value) {
     clearTurns()
   }
+  historyRevision.value += 1
+}
+
+function onHistoryCleared() {
+  clearTurns()
   historyRevision.value += 1
 }
 </script>
@@ -144,9 +179,11 @@ function onConversationDeleted(conversationId: string) {
       <AskHistory
         :active-id="activeConversationId"
         :revision="historyRevision"
+        :busy="busy"
         @select="openConversation"
         @create="startNewConversation"
         @deleted="onConversationDeleted"
+        @cleared="onHistoryCleared"
       />
     <div
       ref="scroller"
@@ -162,9 +199,11 @@ function onConversationDeleted(conversationId: string) {
         <p class="hint">用业务语言提问。遇到歧义或未审定的口径时，会先请你确认。</p>
         <p v-if="statusError" class="err" role="alert">{{ statusError }}</p>
         <div class="samples" role="group" aria-label="默认问题">
-          <p class="hint" id="ask-samples-hint">默认问题</p>
+          <p class="hint" id="ask-samples-hint">默认问题按当前本体生成</p>
+          <p v-if="!samplesReady" class="hint">正在读取当前本体…</p>
+          <p v-else-if="!samples.length" class="hint">当前本体里还没有可问的业务对象，请先配置本体后再提问。</p>
           <button
-            v-for="item in SAMPLES"
+            v-for="item in samples"
             :key="item"
             class="ghost"
             type="button"

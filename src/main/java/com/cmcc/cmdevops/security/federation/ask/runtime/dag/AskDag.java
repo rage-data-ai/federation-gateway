@@ -19,6 +19,7 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.cmcc.cmdevops.security.federation.ask.AskLabels;
 import com.cmcc.cmdevops.security.federation.ask.MetadataVerifier.MetadataReport;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools;
 import com.cmcc.cmdevops.security.federation.ask.OntologyTools.BusinessContext;
@@ -28,6 +29,7 @@ import com.cmcc.cmdevops.security.federation.ask.SqlScopeBuilder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskAgentTools;
+import com.cmcc.cmdevops.security.federation.ask.runtime.AskGuide;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskInsightTool;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskResume;
 
@@ -150,8 +152,11 @@ public final class AskDag {
     }
 
     private Map<String, Object> knowledge(Session s, OverAllState state, Evidence evidence) {
-        int topK = AskKnowledgeService.DEFAULT_TOP_K;
         evidence.inputs().put("question", s.question());
+        if (AskGuide.offTopic(s.question())) {
+            return guide(s, evidence);
+        }
+        int topK = AskKnowledgeService.DEFAULT_TOP_K;
         evidence.inputs().put("topK", topK);
         var result = s.tools().executeKnowledge(s.question(), topK, knowledgeThreshold);
         boolean answered = "answered".equals(result.outcome());
@@ -183,12 +188,38 @@ public final class AskDag {
         var out = evidence.outputs();
         out.put("status", ctx.status());
         out.put("confidence", ctx.confidence());
-        out.put("concepts", ctx.concepts().stream().map(ConceptView::name).toList());
+        out.put("concepts", ctx.concepts().stream().map(AskDag::conceptLabel).toList());
         out.put("hits", ctx.matches());
+        boolean unmatched = ctx.concepts().isEmpty() || OntologyTools.STATUS_NO_MATCH.equals(ctx.status());
+        if (selected.isEmpty() && unmatched && !AskGuide.looksLikeDataQuestion(s.question())) {
+            s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
+            s.recorder().emit("ontology", Map.of("mode", "guidance", "context", ctx));
+            return guide(s, evidence);
+        }
         Reply decision = clarification(ctx, selected, s.tools());
         s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
         s.recorder().emit("ontology", Map.of("mode", decision == null ? "deterministic" : "clarify", "context", ctx));
         return decision == null ? Map.of(CONTEXT, ctx) : stop(decision);
+    }
+
+    private static Map<String, Object> guide(Session s, Evidence evidence) {
+        String text = AskGuide.message(concepts(s));
+        evidence.outputs().put("guidance", true);
+        evidence.outputs().put("answer", text);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("answer", text);
+        payload.put("text", text);
+        payload.put("guidance", true);
+        return stop(new Reply("answer", payload));
+    }
+
+    private static List<OntologyTools.ConceptSummary> concepts(Session s) {
+        try {
+            return s.tools().listConcepts();
+        } catch (RuntimeException e) {
+            log.warn("读取本体概念失败，问数引导改用不带对象列表的说明", e);
+            return List.of();
+        }
     }
 
     private static Reply clarification(BusinessContext ctx, List<String> selected, AskAgentTools tools) {
@@ -200,7 +231,7 @@ public final class AskDag {
             for (var hit : ctx.matches()) {
                 if (hit.matchedText() != null && !selected.contains(hit.name())) {
                     groups.computeIfAbsent(hit.matchedText().toLowerCase(Locale.ROOT), key -> new ArrayList<>())
-                            .add(candidate(hit.name(), hit.labelZh(), hit.kind()));
+                            .add(candidate(hit.name(), AskLabels.displayOrFallback(hit.labelZh(), hit.name()), hit.kind()));
                 }
             }
             for (var group : groups.entrySet()) {
@@ -213,7 +244,7 @@ public final class AskDag {
         }
         if (ctx.concepts().isEmpty() || OntologyTools.STATUS_NO_MATCH.equals(ctx.status())) {
             var options = tools.listConcepts().stream().filter(c -> !selected.contains(c.name())).limit(6)
-                    .map(c -> candidate(c.name(), c.labelZh(), "concept")).toList();
+                    .map(c -> candidate(c.name(), AskLabels.displayOrFallback(c.labelZh(), c.name()), "concept")).toList();
             return options.isEmpty() ? Reply.revise("没有可用的业务对象，请补充本体概念后重新提问")
                     : new Reply("clarify", Map.of("action", "select", "candidates", options,
                             "message", "没有找到匹配的业务对象，你想分析哪一类？"));
@@ -223,6 +254,15 @@ public final class AskDag {
 
     private static Map<String, String> candidate(String name, String label, String kind) {
         return Map.of("name", name, "labelZh", label == null ? name : label, "kind", kind);
+    }
+
+    private static String conceptLabel(ConceptView concept) {
+        List<String> attributeLabels = concept.attributes() == null
+                ? List.of()
+                : concept.attributes().stream().map(OntologyTools.AttributeView::labelZh).toList();
+        return AskLabels.displayOrFallback(
+                AskLabels.concept(concept.labelZh(), concept.aliases(), concept.comment(), attributeLabels),
+                concept.labelZh());
     }
 
     private Map<String, Object> check(Session s, OverAllState state, Evidence evidence) {
