@@ -163,6 +163,15 @@ public class AskFeedbackService {
         }
     }
 
+    /**
+     * 删除当前用户的全部问答历史。没有记录时也视为成功。
+     *
+     * @return 实际删除的问数条数
+     */
+    public int deleteAllConversations() {
+        return store.deleteRunsByUser(GatewayUser.current().name());
+    }
+
     /** @param rating {@link #UP} / {@link #DOWN}，null 表示撤销 */
     public RunView rate(String runId, String rating) {
         AskRun run = visibleRun(runId);

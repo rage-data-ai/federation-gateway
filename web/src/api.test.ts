@@ -7,6 +7,7 @@ import {
   authRegister,
   dispatchSseChunk,
   deleteAskConversation,
+  deleteAllAskConversations,
   getAskConversation,
   listAskConversations,
   listAskSuggestions,
@@ -112,6 +113,13 @@ describe('ask feedback requests', () => {
     await deleteAskConversation('conv/1')
     expect(lastCall()).toEqual({
       path: '/api/v1/ask/conversations/conv%2F1',
+      method: 'DELETE',
+      body: undefined
+    })
+
+    await deleteAllAskConversations()
+    expect(lastCall()).toEqual({
+      path: '/api/v1/ask/conversations',
       method: 'DELETE',
       body: undefined
     })

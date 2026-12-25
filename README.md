@@ -89,6 +89,9 @@ Milvus 为单机嵌入式 etcd + 本地存储，不另起 etcd/minio。
 | GET | `/api/v1/llm/status` | 大模型是否已配置 |
 | PUT | `/api/v1/llm/config` | 写入大模型配置 |
 | POST | `/api/v1/ask` | [智能问数 DAG 与人工确认](docs/ask-dag.md)（SSE），`run` 返回记录号；收到 `clarify` 后可按提示选实体、确认口径或修改问题 |
+| GET | `/api/v1/ask/conversations` | 当前用户的对话列表 |
+| GET/DELETE | `/api/v1/ask/conversations/{id}` | 某段对话的全部回合；删除该对话 |
+| DELETE | `/api/v1/ask/conversations` | 删除当前用户的全部问答历史 |
 | GET | `/api/v1/ask/runs/{id}` | 一次问数的记录：问题、对话历史、回答、SQL、证据 |
 | PUT | `/api/v1/ask/runs/{id}/rating` | 评价这次问数：`up` / `down`，`null` 撤销；`up` 会写入待审知识 |
 | GET/POST/PUT/DELETE | `/api/v1/ask/suggestions/**` | 对问数的建议：提出、修改、管理员处置、删除；采纳去向 `knowledge`/`prompt`/`ontology` |

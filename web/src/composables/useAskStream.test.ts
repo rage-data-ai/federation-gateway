@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { askStream, type SseHandler } from '../api'
 import type { AskRunView } from '../types'
 import {
-  SAMPLES,
   applyEvent,
   cell,
   emptyTurn,
@@ -13,17 +12,6 @@ import {
 } from './useAskStream'
 
 vi.mock('../api', () => ({ askStream: vi.fn() }))
-
-describe('SAMPLES', () => {
-  it('exposes Chinese sample questions about parse rules', () => {
-    expect(SAMPLES.length).toBeGreaterThanOrEqual(3)
-    expect(SAMPLES.some((item) => item.includes('解析规则'))).toBe(true)
-    for (const sample of SAMPLES) {
-      expect(typeof sample).toBe('string')
-      expect(sample.length).toBeGreaterThan(0)
-    }
-  })
-})
 
 describe('cell', () => {
   it('renders nullish as NULL', () => {

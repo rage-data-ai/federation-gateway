@@ -64,6 +64,51 @@ class AskDagTest {
     }
 
     @Test
+    void greetingGuidesTheUserWithoutClarifyingBusinessObjects() {
+        when(tools.listConcepts()).thenReturn(List.of(
+                new OntologyTools.ConceptSummary("ParserGroup", "解析器组信息", List.of(), "mysql81.tsoc.parser_group")));
+        AskRequest greeting = new AskRequest("你好", List.of(), "chat");
+        AskResume resume = AskResume.resolve(greeting, "alice", store);
+        AskRunRecorder recorder = new AskRunRecorder(greeting, "alice", (event, data) -> {
+            if ("node_finish".equals(event)) {
+                nodes.add((String) ((Map<?, ?>) data).get("nodeId"));
+            }
+        }, 0);
+        var reply = dag.run("你好", resume, false, tools, recorder);
+        recorder.recordTerminal(reply.event(), reply.payload());
+        AskRun run = recorder.toRun(1);
+        assertEquals(AskRun.ANSWERED, run.status());
+        assertTrue(run.answer().contains("智能问数"));
+        assertTrue(run.answer().contains("解析器组信息有多少？"));
+        assertEquals(List.of("knowledge"), nodes);
+        verify(tools, never()).executeKnowledge(anyString(), anyInt(), anyDouble());
+        verify(tools, never()).executeAlignBusinessContext(anyString(), any());
+        verifyNoInteractions(insight);
+    }
+
+    @Test
+    void unmatchedSmallTalkGuidesInsteadOfListingConcepts() {
+        when(tools.executeKnowledge(eq("随便聊聊"), anyInt(), anyDouble())).thenReturn(
+                new AskAgentTools.KnowledgeResult(List.of(), null, null, null, null, "continue", List.of()));
+        when(tools.executeAlignBusinessContext("随便聊聊", List.of())).thenReturn(
+                new BusinessContext(OntologyTools.STATUS_NO_MATCH, 0, List.of(), List.of(), List.of(), List.of(),
+                        List.of(), List.of(), List.of(), List.of(), List.of()));
+        when(tools.listConcepts()).thenReturn(List.of(
+                new OntologyTools.ConceptSummary("ParserGroup", "解析器组信息", List.of(), "mysql81.tsoc.parser_group")));
+        AskRequest request = new AskRequest("随便聊聊", List.of(), "chat");
+        AskResume resume = AskResume.resolve(request, "alice", store);
+        AskRunRecorder recorder = new AskRunRecorder(request, "alice", (event, data) -> {
+        }, 0);
+        var reply = dag.run("随便聊聊", resume, false, tools, recorder);
+        recorder.recordTerminal(reply.event(), reply.payload());
+        AskRun run = recorder.toRun(1);
+        assertEquals(AskRun.ANSWERED, run.status());
+        assertTrue(run.answer().contains("解析器组信息有多少？"));
+        verify(tools, never()).executeCheckAnswerability(any());
+        verifyNoInteractions(insight);
+    }
+
+    @Test
     void knowledgeShortCircuitsAndFailureNeverFallsThrough() {
         when(tools.executeKnowledge(eq(QUESTION), anyInt(), anyDouble()))
                 .thenReturn(new AskAgentTools.KnowledgeResult(List.of(), 1d, 1L, "命中", null, "answered", List.of()))

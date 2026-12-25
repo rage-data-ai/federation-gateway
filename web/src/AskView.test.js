@@ -5,6 +5,50 @@ import AskView from './AskView.vue'
 import AskAnswerClarify from './components/ask/AskAnswerClarify.vue'
 import { applyEvent, emptyTurn } from './composables/useAskStream'
 
+vi.mock('./api', () => ({
+  getOntology: vi.fn(async () => ({
+    concepts: [
+      {
+        name: 'mysql81/tsoc/dept_type',
+        iri: 'https://example.test#mysql81/tsoc/dept_type',
+        table: 'mysql81.tsoc.dept_type'
+      },
+      {
+        name: 'mysql81/tsoc/parser_rule',
+        iri: 'https://example.test#mysql81/tsoc/parser_rule',
+        table: 'mysql81.tsoc.parser_rule'
+      }
+    ],
+    attributes: [
+      {
+        name: 'mysql81/tsoc/dept_type#isuse',
+        domain: 'https://example.test#mysql81/tsoc/dept_type',
+        column: 'isuse',
+        codeList: 'DeptType_Isuse'
+      },
+      {
+        name: 'mysql81/tsoc/dept_type#log_object_name',
+        domain: 'https://example.test#mysql81/tsoc/dept_type',
+        column: 'log_object_name',
+        labelZh: '数据对象名称'
+      },
+      {
+        name: 'mysql81/tsoc/parser_rule#rule_name',
+        domain: 'https://example.test#mysql81/tsoc/parser_rule',
+        column: 'rule_name',
+        labelZh: '规则名称'
+      }
+    ],
+    relations: [
+      {
+        name: 'mysql81/tsoc/parser_rule#dept_type',
+        domain: 'https://example.test#mysql81/tsoc/parser_rule',
+        range: 'https://example.test#mysql81/tsoc/dept_type'
+      }
+    ]
+  }))
+}))
+
 vi.mock('./composables/useAskLlmStatus', () => ({
   useAskLlmStatus: () => ({ status: { configured: false }, ready: false })
 }))

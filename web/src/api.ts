@@ -465,6 +465,12 @@ export function deleteAskConversation(conversationId: string) {
   })
 }
 
+export function deleteAllAskConversations() {
+  return request<Json>('/api/v1/ask/conversations', {
+    method: 'DELETE'
+  })
+}
+
 export function getAskRun(runId: string) {
   return request<AskRunView>(`/api/v1/ask/runs/${encodeURIComponent(runId)}`)
 }

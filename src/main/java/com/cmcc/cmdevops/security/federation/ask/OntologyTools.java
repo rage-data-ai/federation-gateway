@@ -135,8 +135,9 @@ public class OntologyTools {
     }
 
     public List<ConceptSummary> listConcepts() {
-        return repository.snapshot().concepts().stream()
-                .map(c -> new ConceptSummary(c.name(), c.labelZh(), c.aliases(), c.table()))
+        var snapshot = repository.snapshot();
+        return snapshot.concepts().stream()
+                .map(c -> new ConceptSummary(c.name(), AskLabels.concept(c, snapshot.attributes()), c.aliases(), c.table()))
                 .toList();
     }
 

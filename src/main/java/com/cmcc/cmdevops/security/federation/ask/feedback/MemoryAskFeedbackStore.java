@@ -74,6 +74,27 @@ public class MemoryAskFeedbackStore implements AskFeedbackStore {
     }
 
     @Override
+    public synchronized int deleteRunsByUser(String userName) {
+        List<String> ids = runs.values().stream()
+                .filter(run -> userName.equals(run.userName()))
+                .map(AskRun::id)
+                .toList();
+        for (String id : ids) {
+            runs.remove(id);
+            ratings.keySet().removeIf(key -> key.startsWith(id + "\n"));
+        }
+        for (Map.Entry<Long, AskSuggestion> entry : suggestions.entrySet()) {
+            AskSuggestion item = entry.getValue();
+            if (item.runId() != null && ids.contains(item.runId())) {
+                entry.setValue(new AskSuggestion(
+                        item.id(), null, null, item.userName(), item.content(), item.status(),
+                        item.disposition(), item.reply(), item.handledBy(), item.createdAt(), item.updatedAt()));
+            }
+        }
+        return ids.size();
+    }
+
+    @Override
     public synchronized void rate(String runId, String userName, String rating, long now) {
         String key = runId + "\n" + userName;
         if (rating == null) {
