@@ -24,7 +24,7 @@
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <calcite.version>1.39.0</calcite.version>
-        <jena.version>6.2.0</jena.version>
+        <jena.version>6.4.0</jena.version>
         <trino.jdbc.version>476</trino.jdbc.version>
         <clickhouse.jdbc.version>0.8.2</clickhouse.jdbc.version>
         <agentscope.version>2.0.5</agentscope.version>
