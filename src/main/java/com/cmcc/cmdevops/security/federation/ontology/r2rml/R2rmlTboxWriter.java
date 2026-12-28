@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.jena.rdf.model.Model;
 import org.apache.jena.rdf.model.Resource;
@@ -60,7 +61,8 @@ public final class R2rmlTboxWriter {
             String catalog,
             String schema,
             OnConflict onConflict,
-            String baseIri) {
+            String baseIri,
+            Set<String> referenceTables) {
         List<R2rmlDiff.Item> diff = new ArrayList<>();
         Map<String, Concept> classByTable = new LinkedHashMap<>();
         for (Concept concept : existing.concepts()) {
@@ -96,6 +98,13 @@ public final class R2rmlTboxWriter {
         List<ResolvedMap> accepted = new ArrayList<>();
         for (ResolvedMap item : resolved) {
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
+            if (isReference(item.table, referenceTables)) {
+                if (sameTable == null) {
+                    return new Plan(diff, true, "关联参照表已不再映射: " + item.table);
+                }
+                accepted.add(item);
+                continue;
+            }
             boolean iriExists = item.map.classIris().stream()
                     .anyMatch(iri -> existing.concepts().stream().anyMatch(c -> iri.equals(c.iri())));
             boolean tableConflict = sameTable != null && item.map.classIris().stream().noneMatch(sameTable.iri()::equals);
@@ -120,7 +129,8 @@ public final class R2rmlTboxWriter {
         for (ResolvedMap item : accepted) {
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
             String classIri = item.map.classIri();
-            if (sameTable != null && (onConflict == OnConflict.OVERWRITE || onConflict == OnConflict.SKIP)) {
+            if (sameTable != null && (isReference(item.table, referenceTables)
+                    || onConflict == OnConflict.OVERWRITE || onConflict == OnConflict.SKIP)) {
                 classIri = sameTable.iri();
             } else if (onConflict == OnConflict.SKIP) {
                 Concept sameIri = existing.concepts().stream()
@@ -136,6 +146,17 @@ public final class R2rmlTboxWriter {
 
         for (ResolvedMap item : accepted) {
             String classIri = effectiveClass.get(item.map.id());
+            if (isReference(item.table, referenceTables)) {
+                // 保留旧表的类与字段，只允许补齐旧表指向本次所选表的关系。
+                for (R2rmlMapping.PredicateObject property : item.map.properties()) {
+                    String target = property.parentMapId() == null ? null : tableByMap.get(property.parentMapId());
+                    if (property.iriObject() && target != null && !isReference(target, referenceTables)) {
+                        writeObjectProperty(
+                                model, existing, item, property, classIri, effectiveClass, tableByMap, OnConflict.SKIP, baseIri, diff);
+                    }
+                }
+                continue;
+            }
             Concept sameTable = item.table == null ? null : classByTable.get(item.table.toLowerCase(Locale.ROOT));
             boolean overwriteManual = onConflict == OnConflict.OVERWRITE && sameTable != null
                     && item.map.classIris().stream().noneMatch(sameTable.iri()::equals);
@@ -166,6 +187,10 @@ public final class R2rmlTboxWriter {
             }
         }
         return new Plan(diff, false, null);
+    }
+
+    private static boolean isReference(String table, Set<String> referenceTables) {
+        return table != null && referenceTables.contains(table.toLowerCase(Locale.ROOT));
     }
 
     private static void writeClass(Model model, String classIri, ResolvedMap item, Concept manual) {
