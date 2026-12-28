@@ -74,7 +74,7 @@ public class R2rmlOntologyService {
         if (request == null || blank(request.catalog()) || blank(request.schema())) {
             throw new IllegalArgumentException("请指定 catalog 和 schema");
         }
-        List<TableSnapshot> selected = keys.copyAndEnrich(selectTables(request));
+        List<TableSnapshot> selected = selectTables(request);
         if (selected.isEmpty()) {
             throw new IllegalArgumentException("没有匹配的已采集元数据表");
         }
@@ -84,26 +84,37 @@ public class R2rmlOntologyService {
         if (!blank(request.subject())) {
             requireTablesInSubject(selected, request.subject().trim());
         }
-        List<R2rmlDiff.Item> inferred = LogicalForeignKeyInferrer.infer(selected);
+        List<TableSnapshot> mapping = keys.copyAndEnrich(withMappedTables(
+                selected,
+                metadata.list(),
+                repository.snapshot().concepts(),
+                request.catalog(),
+                request.schema(),
+                request.subject()));
+        List<TableSnapshot> selectedMapped = selectedCopies(mapping, selected);
+        Set<String> referenceTables = new LinkedHashSet<>();
+        mapping.forEach(table -> referenceTables.add(table.key().toLowerCase(Locale.ROOT)));
+        selectedMapped.forEach(table -> referenceTables.remove(table.key().toLowerCase(Locale.ROOT)));
+        List<R2rmlDiff.Item> inferred = LogicalForeignKeyInferrer.infer(mapping);
         DirectMappingGenerator.Generated generated =
-                DirectMappingGenerator.generate(properties.getR2rml().baseIri(), selected);
+                DirectMappingGenerator.generate(properties.getR2rml().baseIri(), mapping);
         if (Boolean.TRUE.equals(request.dryRun())) {
             List<R2rmlDiff.Item> notes = new ArrayList<>(inferred);
             notes.addAll(generated.notes());
-            notes.addAll(axioms.preview(selected));
+            notes.addAll(axioms.preview(selectedMapped));
             return new Result(generated.r2rml(), new R2rmlDiff(notes), true);
         }
         repository.beginBulk();
         try {
-            Result applied = apply(generated.r2rml(), request.catalog(), request.schema(), request.onConflict(), generated.r2rml());
+            Result applied = apply(generated.r2rml(), request.catalog(), request.schema(), request.onConflict(), referenceTables);
             List<R2rmlDiff.Item> items = new ArrayList<>(inferred);
             items.addAll(generated.notes());
             items.addAll(applied.diff().items());
-            items.addAll(markIdentifiers(selected));
-            items.addAll(assignSubject(selected, request.subject()));
-            items.addAll(applySourceComments(selected));
-            items.addAll(codes.write(selected, request.onConflict()));
-            items.addAll(axioms.write(selected, request.onConflict()));
+            items.addAll(markIdentifiers(selectedMapped));
+            items.addAll(assignSubject(selectedMapped, request.subject()));
+            items.addAll(applySourceComments(selectedMapped));
+            items.addAll(codes.write(selectedMapped, request.onConflict()));
+            items.addAll(axioms.write(selectedMapped, request.onConflict()));
             return new Result(generated.r2rml(), new R2rmlDiff(items), false, applied.savedFile());
         } finally {
             repository.endBulk();
@@ -115,7 +126,7 @@ public class R2rmlOntologyService {
         if (request == null || blank(request.r2rml())) {
             throw new IllegalArgumentException("请上传或粘贴 R2RML");
         }
-        Result applied = apply(request.r2rml(), request.catalog(), request.schema(), request.onConflict(), request.r2rml());
+        Result applied = apply(request.r2rml(), request.catalog(), request.schema(), request.onConflict(), Set.of());
         terms.rebuildAsync(repository.snapshot());
         return applied;
     }
@@ -124,7 +135,7 @@ public class R2rmlOntologyService {
         terms.rebuildAsync(repository.snapshot());
     }
 
-    private Result apply(String r2rml, String catalog, String schema, String onConflict, String generated) {
+    private Result apply(String r2rml, String catalog, String schema, String onConflict, Set<String> referenceTables) {
         terms.requireReady();
         R2rmlMapping mapping = R2rmlParser.parse(r2rml);
         OnConflict strategy = OnConflict.parse(onConflict, properties.getR2rml().onConflict());
@@ -140,17 +151,74 @@ public class R2rmlOntologyService {
                         catalog,
                         schema,
                         strategy,
-                        properties.getR2rml().baseIri());
+                        properties.getR2rml().baseIri(),
+                        referenceTables);
                 if (plan[0].failed()) {
                     throw new IllegalStateException(plan[0].failReason());
                 }
             });
             R2rmlFileStore.SavedMapping saved = files.save(catalog, schema, r2rml);
-            return new Result(generated, new R2rmlDiff(plan[0].diff()), false, saved.fileName());
+            return new Result(r2rml, new R2rmlDiff(plan[0].diff()), false, saved.fileName());
         } catch (RuntimeException e) {
             repository.restoreTurtle(before);
             throw e;
         }
+    }
+
+    /**
+     * 增量导入时把同主题域里已经映射过的表一并纳入推断和 R2RML，
+     * 这样新表才能和原先导入的表生成 Join。
+     */
+    static List<TableSnapshot> withMappedTables(
+            List<TableSnapshot> selected,
+            List<TableSnapshot> metadata,
+            List<Concept> concepts,
+            String catalog,
+            String schema,
+            String subject) {
+        List<TableSnapshot> mapping = new ArrayList<>(selected);
+        Set<String> seen = new LinkedHashSet<>();
+        for (TableSnapshot table : selected) {
+            seen.add(table.key().toLowerCase(Locale.ROOT));
+        }
+        String wantedSubject = blank(subject) ? "" : subject.trim();
+        Set<String> mapped = new LinkedHashSet<>();
+        for (Concept concept : concepts == null ? List.<Concept>of() : concepts) {
+            if (concept.table() == null || concept.table().isBlank()) {
+                continue;
+            }
+            String owner = concept.subject() == null || concept.subject().isBlank() ? "" : concept.subject().trim();
+            if (!owner.equals(wantedSubject)) {
+                continue;
+            }
+            mapped.add(concept.table().trim().toLowerCase(Locale.ROOT));
+        }
+        for (TableSnapshot table : metadata == null ? List.<TableSnapshot>of() : metadata) {
+            if (!catalog.equalsIgnoreCase(table.getCatalog()) || !schema.equalsIgnoreCase(table.getSchema())) {
+                continue;
+            }
+            String key = table.key().toLowerCase(Locale.ROOT);
+            if (seen.contains(key) || !mapped.contains(key)) {
+                continue;
+            }
+            mapping.add(table);
+            seen.add(key);
+        }
+        return mapping;
+    }
+
+    private static List<TableSnapshot> selectedCopies(List<TableSnapshot> mapping, List<TableSnapshot> selected) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (TableSnapshot table : selected) {
+            keys.add(table.key().toLowerCase(Locale.ROOT));
+        }
+        List<TableSnapshot> copies = new ArrayList<>();
+        for (TableSnapshot table : mapping) {
+            if (keys.contains(table.key().toLowerCase(Locale.ROOT))) {
+                copies.add(table);
+            }
+        }
+        return copies;
     }
 
     private List<TableSnapshot> selectTables(GenerateRequest request) {

@@ -15,6 +15,7 @@ export const STAGE_LABEL: Record<string, string> = {
   tbox: 'TBox',
   ontology: '本体',
   ontology_align: '本体对齐',
+  alignment_review: '模型复核业务对象',
   check_answerability: '可答性检查',
   resolve_concept_tables: '概念表映射',
   tbox_sparql: 'TBox SPARQL',

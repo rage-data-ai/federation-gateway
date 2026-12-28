@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,15 +35,19 @@ import com.cmcc.cmdevops.security.federation.ask.feedback.AskRun;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.MemoryAskFeedbackStore;
 import com.cmcc.cmdevops.security.federation.ask.runtime.dag.AskDag;
+import com.cmcc.cmdevops.security.federation.model.QueryResponse;
 
 /** 执行真实 StateGraph，只替代外部工具。 */
 class AskDagTest {
     private static final String QUESTION = "顾客统计\n统计活跃人数";
     private static final String TABLE = "mysql.shop.customer";
+    private static final String REVIEW_SQL = "SELECT count(*) FROM " + TABLE
+            + " WHERE created_at > CURRENT_TIMESTAMP - INTERVAL '1' DAY";
     private static final List<Map<String, Object>> EXAMPLES = List.of(Map.of("sql", "SELECT count(*) FROM " + TABLE));
     private final AskInsightTool insight = mock(AskInsightTool.class);
+    private final AskAlignmentReview review = mock(AskAlignmentReview.class);
     private final AskAgentTools tools = mock(AskAgentTools.class);
-    private final AskDag dag = new AskDag(insight, 0.92);
+    private final AskDag dag = new AskDag(insight, review, 0.92);
     private final MemoryAskFeedbackStore store = new MemoryAskFeedbackStore();
     private final List<String> nodes = new ArrayList<>();
     private final AskRequest initial = new AskRequest(QUESTION, List.of(), "chat");
@@ -105,6 +110,7 @@ class AskDagTest {
         assertEquals(AskRun.ANSWERED, run.status());
         assertTrue(run.answer().contains("解析器组信息有多少？"));
         verify(tools, never()).executeCheckAnswerability(any());
+        verify(tools, never()).executeAlignmentReview(any(), anyString());
         verifyNoInteractions(insight);
     }
 
@@ -139,7 +145,8 @@ class AskDagTest {
         verifyNoInteractions(insight);
         assertEquals("结果", run(confirm(changed)).answer());
         verify(tools).executeKnowledge(eq(QUESTION), anyInt(), anyDouble());
-        verify(insight).execute(eq(QUESTION), any(), any(), any(), anyString(), eq(tools), eq(EXAMPLES), any());
+        verify(tools, never()).executeAlignmentReview(any(), anyString());
+        verify(insight).execute(eq(QUESTION), any(), any(), any(), anyString(), eq(tools), eq(EXAMPLES), isNull(), any());
     }
 
     @Test
@@ -150,7 +157,52 @@ class AskDagTest {
         verify(insight).execute(eq(QUESTION), any(),
                 argThat(scope -> scope.tables().contains(TABLE)
                         && "created_at".equals(scope.largeTables().get(TABLE))),
-                any(), anyString(), eq(tools), eq(EXAMPLES), any());
+                any(), anyString(), eq(tools), eq(EXAMPLES), isNull(), any());
+        verify(tools, never()).executeAlignmentReview(any(), anyString());
+    }
+
+    @Test
+    void reviewRecoversUnmatchedDataQuestionAndStillRequiresSuccessfulQuery() {
+        setupUnmatched();
+        var recovered = context(false, null);
+        when(tools.executeAlignmentReview(review, QUESTION))
+                .thenReturn(new AskAlignmentReview.Result(AskAlignmentReview.Status.MATCHED, recovered, REVIEW_SQL));
+        when(insight.execute(eq(QUESTION), eq(recovered), any(), any(), anyString(), eq(tools), eq(EXAMPLES),
+                eq(REVIEW_SQL), any())).thenReturn(
+                        new AskInsightTool.Result("查询结果", new QueryResponse(true, "DIRECT", null, List.of(),
+                                null, List.of(), List.of(), 0, 0, false, null)),
+                        new AskInsightTool.Result("无查询结果的回答", null));
+        assertEquals("查询结果", run(initial).answer());
+        assertEquals(List.of("knowledge", "ontology_align", "alignment_review", "check_answerability", "metadata", "insight"), nodes);
+        assertEquals(AskRun.ERROR, run(initial).status());
+    }
+
+    @Test
+    void unsuccessfulReviewClarifiesWithoutCallingAnalysis() {
+        setupUnmatched();
+        when(tools.executeAlignmentReview(review, QUESTION)).thenReturn(
+                AskAlignmentReview.Result.stopped(AskAlignmentReview.Status.NO_CANDIDATE),
+                AskAlignmentReview.Result.stopped(AskAlignmentReview.Status.UNVERIFIED),
+                AskAlignmentReview.Result.stopped(AskAlignmentReview.Status.UNAVAILABLE));
+        assertClarifiesAfterReview("无法确定匹配的业务对象");
+        assertClarifiesAfterReview("SQL 校验未通过");
+        assertClarifiesAfterReview("暂时无法完成模型复核");
+        verify(tools, never()).executeCheckAnswerability(any());
+        verifyNoInteractions(insight);
+    }
+
+    private void assertClarifiesAfterReview(String expectedMessage) {
+        var run = run(initial);
+        assertEquals(AskRun.CLARIFY, run.status());
+        assertTrue(run.evidence().get("clarify").toString().contains(expectedMessage));
+        assertEquals("alignment_review", nodes.getLast());
+    }
+
+    private void setupUnmatched() {
+        setup();
+        when(tools.executeAlignBusinessContext(QUESTION, List.of())).thenReturn(
+                new BusinessContext(OntologyTools.STATUS_NO_MATCH, 0, List.of(), List.of(), List.of(), List.of(),
+                        List.of(), List.of(), List.of(), List.of(), List.of()));
     }
 
     @Test
@@ -190,7 +242,7 @@ class AskDagTest {
         var table = new TableInfo(TABLE, "Shop", "created_at", List.of(), List.of("id"));
         when(tools.executeVerifyAskMetadata(any())).thenReturn(new MetadataReport(List.of(table), List.of(), List.of()));
         when(insight.configured()).thenReturn(true);
-        when(insight.execute(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(insight.execute(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new AskInsightTool.Result("结果", null));
     }
 

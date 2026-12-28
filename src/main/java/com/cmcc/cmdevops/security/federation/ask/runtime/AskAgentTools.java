@@ -141,6 +141,10 @@ public class AskAgentTools {
                 question, selectedEntities == null ? java.util.Set.of() : java.util.Set.copyOf(selectedEntities));
     }
 
+    public AskAlignmentReview.Result executeAlignmentReview(AskAlignmentReview review, String question) {
+        return review.review(question, user);
+    }
+
     public AnswerabilityChecker.Answerability executeCheckAnswerability(BusinessContext ctx) {
         return AnswerabilityChecker.check(ctx, ontologyTools.listConcepts(), minConfidence);
     }

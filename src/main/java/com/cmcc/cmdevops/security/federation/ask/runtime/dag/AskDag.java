@@ -29,6 +29,7 @@ import com.cmcc.cmdevops.security.federation.ask.SqlScopeBuilder;
 import com.cmcc.cmdevops.security.federation.ask.feedback.AskRunRecorder;
 import com.cmcc.cmdevops.security.federation.ask.knowledge.AskKnowledgeService;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskAgentTools;
+import com.cmcc.cmdevops.security.federation.ask.runtime.AskAlignmentReview;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskGuide;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskInsightTool;
 import com.cmcc.cmdevops.security.federation.ask.runtime.AskResume;
@@ -42,12 +43,16 @@ public final class AskDag {
     private static final String CONTEXT = "context";
     private static final String VERIFIED = "verified";
     private static final String KNOWLEDGE_RESULT = "knowledgeResult";
+    private static final String REVIEW_SQL = "reviewSql";
+    private static final String NEEDS_REVIEW = "needsReview";
     private static final Step KNOWLEDGE = new Step("knowledge", "知识检索", "tool");
     private static final Step ONTOLOGY_ALIGN = new Step("ontology_align", "本体对齐", "tool");
+    private static final Step ALIGNMENT_REVIEW = new Step("alignment_review", "模型复核业务对象", "llm");
     private static final Step CHECK_ANSWERABILITY = new Step("check_answerability", "可答性检查", "tool");
     private static final Step METADATA = new Step("metadata", "核对表和列", "tool");
     private static final Step INSIGHT = new Step("insight", "生成答案", "llm");
     private final AskInsightTool insightTool;
+    private final AskAlignmentReview alignmentReview;
     private final double knowledgeThreshold;
     private final CompiledGraph graph;
 
@@ -78,8 +83,9 @@ public final class AskDag {
         }
     }
 
-    public AskDag(AskInsightTool insightTool, double knowledgeThreshold) {
+    public AskDag(AskInsightTool insightTool, AskAlignmentReview alignmentReview, double knowledgeThreshold) {
         this.insightTool = insightTool;
+        this.alignmentReview = alignmentReview;
         this.knowledgeThreshold = knowledgeThreshold;
         try {
             StateGraph dag = new StateGraph();
@@ -87,7 +93,12 @@ public final class AskDag {
                     edge_async(state -> state.value("entry", String.class).orElseThrow()),
                     Map.of("new", KNOWLEDGE.id(), "resume", ONTOLOGY_ALIGN.id()));
             add(dag, KNOWLEDGE, this::knowledge, ONTOLOGY_ALIGN);
-            add(dag, ONTOLOGY_ALIGN, this::align, CHECK_ANSWERABILITY);
+            dag.addNode(ONTOLOGY_ALIGN.id(),
+                    node_async((state, config) -> invoke(session(config), state, ONTOLOGY_ALIGN, this::align)));
+            dag.addConditionalEdges(ONTOLOGY_ALIGN.id(), edge_async(state -> state.data().containsKey(REPLY) ? "stop"
+                    : state.data().containsKey(NEEDS_REVIEW) ? "review" : "continue"),
+                    Map.of("stop", StateGraph.END, "review", ALIGNMENT_REVIEW.id(), "continue", CHECK_ANSWERABILITY.id()));
+            add(dag, ALIGNMENT_REVIEW, this::review, CHECK_ANSWERABILITY);
             add(dag, CHECK_ANSWERABILITY, this::check, METADATA);
             add(dag, METADATA, this::metadata, INSIGHT);
             add(dag, INSIGHT, this::insight, null);
@@ -191,15 +202,41 @@ public final class AskDag {
         out.put("concepts", ctx.concepts().stream().map(AskDag::conceptLabel).toList());
         out.put("hits", ctx.matches());
         boolean unmatched = ctx.concepts().isEmpty() || OntologyTools.STATUS_NO_MATCH.equals(ctx.status());
-        if (selected.isEmpty() && unmatched && !AskGuide.looksLikeDataQuestion(s.question())) {
-            s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
-            s.recorder().emit("ontology", Map.of("mode", "guidance", "context", ctx));
-            return guide(s, evidence);
+        if (selected.isEmpty() && unmatched && !OntologyTools.STATUS_AMBIGUOUS.equals(ctx.status())
+                && s.resume().confirmedDefinitions().isEmpty()) {
+            if (!AskGuide.looksLikeDataQuestion(s.question())) {
+                emitAlignment(s, ctx, "guidance");
+                return guide(s, evidence);
+            }
+            emitAlignment(s, ctx, "deterministic");
+            out.put("reviewPending", true);
+            return Map.of(NEEDS_REVIEW, true);
         }
         Reply decision = clarification(ctx, selected, s.tools());
-        s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
-        s.recorder().emit("ontology", Map.of("mode", decision == null ? "deterministic" : "clarify", "context", ctx));
+        emitAlignment(s, ctx, decision == null ? "deterministic" : "clarify");
         return decision == null ? Map.of(CONTEXT, ctx) : stop(decision);
+    }
+
+    private static void emitAlignment(Session s, BusinessContext ctx, String mode) {
+        s.recorder().emit("align", Map.of("status", ctx.status(), "confidence", ctx.confidence(), "hits", ctx.matches()));
+        s.recorder().emit("ontology", Map.of("mode", mode, "context", ctx));
+    }
+
+    private Map<String, Object> review(Session s, OverAllState state, Evidence evidence) {
+        evidence.inputs().put("question", s.question());
+        var result = s.tools().executeAlignmentReview(alignmentReview, s.question());
+        evidence.outputs().put("status", result.status().code());
+        return switch (result.status()) {
+            case MATCHED -> {
+                var ctx = result.context();
+                evidence.outputs().put("concepts", ctx.concepts().stream().map(AskDag::conceptLabel).toList());
+                emitAlignment(s, ctx, "review");
+                yield Map.of(CONTEXT, ctx, REVIEW_SQL, result.sql());
+            }
+            case NO_CANDIDATE -> stop(Reply.revise("模型复核后仍无法确定匹配的业务对象。请补充要查询的对象或业务口径。"));
+            case UNVERIFIED -> stop(Reply.revise("模型找到了候选业务对象，但 SQL 校验未通过。请补充查询口径或检查本体的表、字段与关联映射。"));
+            case UNAVAILABLE -> stop(Reply.revise("暂时无法完成模型复核。请检查模型配置后重试，或在问题中写明业务对象。"));
+        };
     }
 
     private static Map<String, Object> guide(Session s, Evidence evidence) {
@@ -335,9 +372,11 @@ public final class AskDag {
             out.put("partial", true);
             return stop(new Reply("answer", Map.of("answer", text, "text", text, "partial", true)));
         }
+        String reviewSql = state.value(REVIEW_SQL, String.class).orElse(null);
         var result = insightTool.execute(s.question(), ctx, verified.scope(), report,
-                s.recorder().id(), s.tools(), examples, s.recorder());
-        if (result.answer() == null || result.answer().isBlank() || result.query() != null && !result.query().success()) {
+                s.recorder().id(), s.tools(), examples, reviewSql, s.recorder());
+        if (result.answer() == null || result.answer().isBlank()
+                || (result.query() == null ? reviewSql != null : !result.query().success())) {
             String message = "分析未返回有效结果，请重试";
             out.put("message", message);
             return stop(new Reply("error", Map.of("nodeId", INSIGHT.id(), "message", message)));

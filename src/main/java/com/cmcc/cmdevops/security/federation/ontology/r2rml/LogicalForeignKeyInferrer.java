@@ -13,7 +13,8 @@ import com.cmcc.cmdevops.security.federation.metadata.ForeignKeySnapshot;
 import com.cmcc.cmdevops.security.federation.metadata.TableSnapshot;
 
 /**
- * 业务库常常不声明外键。按主键名、父引用列和 {@code 表名_id} 在本次选中的表之间推断 Join。
+ * 业务库常常不声明外键。按主键名、父引用列和 {@code 表名_id} 在本次映射涉及的表之间推断 Join。
+ * 增量导入时，调用方应把同主题域里已经映射过的表一并传入。
  */
 public final class LogicalForeignKeyInferrer {
 
