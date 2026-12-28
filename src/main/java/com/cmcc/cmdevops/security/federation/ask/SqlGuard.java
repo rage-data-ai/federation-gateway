@@ -71,9 +71,21 @@ public class SqlGuard {
      * 语法层检查，不访问数据库。返回规范化后的 SQL（去掉末尾分号）。
      */
     public static String inspect(String sql, Scope scope) {
+        return inspect(sql, scope, false);
+    }
+
+    /** 复核 SQL 必须实际引用所选业务表，且不能借表函数访问未映射的来源。 */
+    public static String inspectForAlignment(String sql, Scope scope) {
+        return inspect(sql, scope, true);
+    }
+
+    private static String inspect(String sql, Scope scope, boolean alignment) {
         ParsedQuery parsed = parseReadOnly(sql);
-        Walker walker = new Walker(scope);
+        Walker walker = new Walker(scope, alignment);
         walker.query(parsed.root(), Set.of());
+        if (alignment && (walker.usedTables.isEmpty() || !walker.usedTables.equals(scope.tables()))) {
+            walker.violations.add("复核 SQL 必须引用全部所选业务表");
+        }
         if (!walker.violations.isEmpty()) {
             throw new GuardException(String.join("；", walker.violations));
         }
@@ -131,10 +143,13 @@ public class SqlGuard {
     private static final class Walker {
 
         private final Scope scope;
+        private final boolean alignment;
         private final List<String> violations = new ArrayList<>();
+        private final Set<String> usedTables = new HashSet<>();
 
-        Walker(Scope scope) {
+        Walker(Scope scope, boolean alignment) {
             this.scope = scope;
+            this.alignment = alignment;
         }
 
         void query(SqlNode node, Set<String> ctes) {
@@ -158,6 +173,11 @@ public class SqlGuard {
             }
             if (node instanceof SqlSelect select) {
                 select(select, ctes);
+                return;
+            }
+            if (alignment && node.getKind() != SqlKind.UNION
+                    && node.getKind() != SqlKind.INTERSECT && node.getKind() != SqlKind.EXCEPT) {
+                violations.add("复核 SQL 只允许 SELECT、WITH 和集合查询");
                 return;
             }
             expression(node, ctes);
@@ -219,7 +239,7 @@ public class SqlGuard {
                 return;
             }
             String name = String.join(".", id.names).toLowerCase(Locale.ROOT);
-            if (id.names.size() != 3) {
+            if (id.names.size() != 3 || alignment && id.names.stream().anyMatch(part -> part.contains("."))) {
                 violations.add("表 " + name + " 必须写成 catalog.schema.table 全限定名");
                 return;
             }
@@ -227,6 +247,7 @@ public class SqlGuard {
                 violations.add("表 " + name + " 不在本体映射范围内，只能使用：" + String.join(", ", scope.tables()));
                 return;
             }
+            usedTables.add(name);
             String timeColumn = scope.largeTables().get(name);
             if (timeColumn != null) {
                 large.add(new TableUse(name, alias == null ? id.names.get(2) : alias, timeColumn));

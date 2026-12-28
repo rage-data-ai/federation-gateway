@@ -43,12 +43,21 @@ function nodeSummary(run: AskNodeRun): string {
     case 'ontology_align': {
       if (out.guidance === true) return '这个问题与问数无关，已说明如何提问'
       if (out.status === 'ambiguous') return '匹配到多个业务对象，等待用户选择'
+      if (out.reviewPending === true) return '初次未匹配，交由模型复核'
       if (Array.isArray(out.concepts) && out.concepts.length) {
         return `已匹配：${out.concepts.slice(0, 3).join('、')}${out.concepts.length > 3 ? '等' : ''}`
       }
       if (run.outcome === 'clarify') return '未能确定业务对象'
       break
     }
+    case 'alignment_review':
+      if (out.status === 'matched' && Array.isArray(out.concepts)) {
+        return `已复核：${out.concepts.join('、')}（仅校验 SQL，未查询数据）`
+      }
+      if (out.status === 'no_candidate') return '现有映射未提供足够证据'
+      if (out.status === 'unverified') return '候选对象的 SQL 未通过校验'
+      if (out.status === 'unavailable') return '暂时无法完成模型复核'
+      break
     case 'check_answerability':
       if (run.outcome === 'clarify') {
         if (out.answerable === false && typeof out.suggestion === 'string') return out.suggestion

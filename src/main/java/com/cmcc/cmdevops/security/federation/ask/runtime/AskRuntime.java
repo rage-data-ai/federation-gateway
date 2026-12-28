@@ -43,6 +43,7 @@ public class AskRuntime {
             AskFeedbackStore feedbackStore,
             MetadataVerifier verifier,
             AskKnowledgeService knowledge,
+            AskAlignmentReview alignmentReview,
             AskInsightTool insightTool) {
         this.feedbackStore = feedbackStore;
         // 图可共享，工具持有本轮发起人和查询结果，不能在请求之间复用。
@@ -52,7 +53,7 @@ public class AskRuntime {
             tools.setFewShotTopK(properties.getAsk().getFewShotTopK());
             return tools;
         };
-        this.dag = new AskDag(insightTool, DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
+        this.dag = new AskDag(insightTool, alignmentReview, DEFAULT_KNOWLEDGE_SHORT_CIRCUIT);
     }
 
     public AnswerabilityChecker.Answerability answerability(String question) {
